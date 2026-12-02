@@ -1092,23 +1092,26 @@ export type Database = {
         Row: {
           added_at: string
           added_by: string | null
+          side: string
           user_id: string
         }
         Insert: {
           added_at?: string
           added_by?: string | null
+          side: string
           user_id: string
         }
         Update: {
           added_at?: string
           added_by?: string | null
+          side?: string
           user_id?: string
         }
         Relationships: [
           {
             foreignKeyName: "cleaning_coordinators_user_id_fkey"
             columns: ["user_id"]
-            isOneToOne: true
+            isOneToOne: false
             referencedRelation: "profiles"
             referencedColumns: ["id"]
           },
@@ -1234,16 +1237,19 @@ export type Database = {
         Row: {
           half: string
           max_variables: number
+          side: string
           weekday: number
         }
         Insert: {
           half: string
           max_variables?: number
+          side: string
           weekday: number
         }
         Update: {
           half?: string
           max_variables?: number
+          side?: string
           weekday?: number
         }
         Relationships: []
@@ -4620,8 +4626,11 @@ export type Database = {
     }
     Functions: {
       can_plan_cleaning: { Args: never; Returns: boolean }
+      can_plan_cleaning_side: { Args: { p_side: string }; Returns: boolean }
+      cleaning_item_side: { Args: { p_item_id: string }; Returns: string }
+      cleaning_zone_side: { Args: { p_zone_id: string }; Returns: string }
       cleaning_store_trend: {
-        Args: { p_weeks?: number }
+        Args: { p_weeks?: number; p_side?: string }
         Returns: { week_start: string; owed: number; on_time: number; missed: number }[]
       }
       close_cleaning_days: { Args: { p_today: string }; Returns: Json }
