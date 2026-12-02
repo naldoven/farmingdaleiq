@@ -11,7 +11,8 @@ import {
   type WeekRow,
 } from "@/app/(app)/cleaning/alerts";
 import type { ItemKind } from "@/app/(app)/cleaning/constants";
-import { loadLastDone, loadPlannedBefore, loadWeek, loadWeekAssignments } from "@/app/(app)/cleaning/queries";
+import { loadLastDone, loadPlannedBefore, loadWeek } from "@/app/(app)/cleaning/queries";
+import { sideOf, type Side } from "@/app/(app)/cleaning/sides";
 import { loadPlanItems } from "@/app/(app)/cleaning/week-build";
 import {
   addDays,
@@ -38,6 +39,17 @@ export const SUMMARY_FROM = "06:00:00";
 
 const SUMMARY_JOB = "cleaning-daily-summary";
 const REMINDER_JOB = "cleaning-plan-reminder";
+
+/**
+ * The once-a-day guard is per side, so one side failing or having nothing to
+ * say never blocks the other, and a rerun never double-sends either. Back of
+ * house keeps the pre-split job names on purpose: on the day this ships, its
+ * cursor already records that today's alert went out, so it is not sent a
+ * second time. Front of house gets its own name.
+ */
+export function alertJobName(base: string, side: Side): string {
+  return side === "boh" ? base : `${base}-${side}`;
+}
 
 /**
  * Once-a-day guard, the same compare-and-set the catering digest uses
@@ -94,15 +106,16 @@ async function claimToday(
 }
 
 /**
- * Who gets the coordinator notices: everyone tagged as cleaning coordinator
- * with an active profile. With nobody tagged yet, the role-level planners
- * (Location Manager, Director) get them, so the notices are never silently
- * dropped.
+ * Who gets a side's coordinator notices: everyone tagged as a coordinator for
+ * THAT side with an active profile. With nobody tagged for the side, the
+ * role-level planners (Location Manager, Director) get them, so the notices
+ * are never silently dropped. Those planners plan both sides anyway.
  */
-export async function loadCoordinatorIds(supabase: Client): Promise<string[]> {
+export async function loadCoordinatorIds(supabase: Client, side: Side): Promise<string[]> {
   const { data: tagged, error } = await supabase
     .from("cleaning_coordinators")
-    .select("user_id, profile:profiles!cleaning_coordinators_user_id_fkey(active)");
+    .select("user_id, profile:profiles!cleaning_coordinators_user_id_fkey(active)")
+    .eq("side", side);
   if (error) throw new Error(`Could not load coordinators: ${error.message}`);
   const active = (tagged ?? []).filter((row) => row.profile?.active).map((row) => row.user_id);
   if (active.length > 0) return active;
@@ -124,51 +137,63 @@ export async function loadCoordinatorIds(supabase: Client): Promise<string[]> {
 }
 
 /**
- * Item name, area and kind for every item, in two queries. The whole master
- * list (a few hundred rows at most) rather than an id filter: a week with
- * FOH on can hold enough ids to make an `in` filter's URL too long.
+ * A clean with its item name, kind, area name and area side, read in one
+ * query (a nested select), so nothing needs the whole master list and an
+ * `in` filter's URL can never grow too long. A clean whose item or area
+ * cannot be resolved is back of house, the module's default, so it is
+ * reported once rather than on neither side.
  */
-async function loadItemLabels(supabase: Client): Promise<Map<string, { name: string; zoneName: string; kind: ItemKind }>> {
-  const labels = new Map<string, { name: string; zoneName: string; kind: ItemKind }>();
-  const [{ data: items, error: itemError }, { data: zones, error: zoneError }] = await Promise.all([
-    supabase.from("cleaning_items").select("id, name, kind, zone_id"),
-    supabase.from("cleaning_zones").select("id, name"),
-  ]);
-  if (itemError) throw new Error(`Could not load items: ${itemError.message}`);
-  if (zoneError) throw new Error(`Could not load zones: ${zoneError.message}`);
-  const zoneNames = new Map((zones ?? []).map((z) => [z.id, z.name]));
-  for (const item of items ?? []) {
-    labels.set(item.id, { name: item.name, zoneName: zoneNames.get(item.zone_id) ?? "", kind: item.kind as ItemKind });
-  }
-  return labels;
+const WITH_LABELS = "item:cleaning_items(name, kind, zone:cleaning_zones(name, side))";
+
+interface LabelledRow {
+  item: { name: string; kind: string; zone: { name: string; side: string } | null } | null;
+}
+
+const sideOfRow = (row: LabelledRow): Side => sideOf(row.item?.zone?.side);
+const itemNameOf = (row: LabelledRow) => row.item?.name ?? "Unknown item";
+const zoneNameOf = (row: LabelledRow) => row.item?.zone?.name ?? "";
+const kindOf = (row: LabelledRow) => (row.item?.kind ?? "constant") as ItemKind;
+
+/** One side's cleans for a week, skipped ones included (callers filter). */
+async function loadSideWeek(supabase: Client, weekStart: string, side: Side) {
+  const { data, error } = await supabase
+    .from("cleaning_assignments")
+    .select(`id, item_id, date, half, status, ${WITH_LABELS}`)
+    .eq("week_start", weekStart)
+    .order("date")
+    .order("half");
+  if (error) throw new Error(`Could not load the week's cleans: ${error.message}`);
+  return (data ?? []).filter((row) => sideOfRow(row) === side);
 }
 
 /**
- * The morning summary of yesterday's cleans: a #cleaning post with the
- * counts and missed items, and, when something was missed, an in-app notice
- * to the coordinators. Runs from 6am (SUMMARY_FROM), after the 3am
- * close_cleaning_days has turned yesterday's open cleans into misses, so the
- * counts are final. The caller skips it in a run whose close failed.
+ * The morning summary of yesterday's cleans for ONE side: a #cleaning post
+ * with the counts and missed items, and, when something was missed, an in-app
+ * notice to that side's coordinators. Runs from 6am (SUMMARY_FROM), after the
+ * 3am close_cleaning_days has turned yesterday's open cleans into misses, so
+ * the counts are final. The caller skips it in a run whose close failed. A
+ * side with no cleans owed that day posts nothing.
  */
 export async function queueDailySummary(
   supabase: Client,
-  { today, timeOfDay, now }: { today: string; timeOfDay: string; now: Date },
+  { side, today, timeOfDay, now }: { side: Side; today: string; timeOfDay: string; now: Date },
 ): Promise<AlertResult> {
   if (timeOfDay < SUMMARY_FROM) return { status: "skipped" };
   const day = summaryDayFor(today);
   if (!day) return { status: "skipped" };
 
-  const claim = await claimToday(supabase, SUMMARY_JOB, today, now);
+  const claim = await claimToday(supabase, alertJobName(SUMMARY_JOB, side), today, now);
   if (claim.error) return { status: "error", error: claim.error };
   if (!claim.claimed) return { status: "already_sent" };
 
   try {
-    const { data: rows, error } = await supabase
+    const { data, error } = await supabase
       .from("cleaning_assignments")
-      .select("id, item_id, status, half, rejected_at, owner_user_id")
+      .select(`id, status, half, rejected_at, owner_user_id, ${WITH_LABELS}`)
       .eq("date", day);
     if (error) throw new Error(error.message);
-    if (!rows || rows.length === 0) return { status: "skipped" };
+    const rows = (data ?? []).filter((row) => sideOfRow(row) === side);
+    if (rows.length === 0) return { status: "skipped" };
 
     const missedIds = rows.filter((r) => r.status === "missed").map((r) => r.id);
     let carriedOver = 0;
@@ -182,31 +207,30 @@ export async function queueDailySummary(
       carriedOver = count ?? 0;
     }
 
-    const labels = await loadItemLabels(supabase);
     const summaryRows: SummaryRow[] = rows.map((r) => ({
       status: r.status as AssignmentStatus,
       rejected: r.rejected_at !== null,
       ownerless: r.status === "missed" && r.owner_user_id === null,
-      itemName: labels.get(r.item_id)?.name ?? "Unknown item",
-      zoneName: labels.get(r.item_id)?.zoneName ?? "",
+      itemName: itemNameOf(r),
+      zoneName: zoneNameOf(r),
       half: r.half as SlotHalf,
     }));
-    const summary = buildDailySummary({ date: day, rows: summaryRows, carriedOver });
+    const summary = buildDailySummary({ side, date: day, rows: summaryRows, carriedOver });
     if (!summary) return { status: "skipped" };
 
     const events: Database["public"]["Tables"]["app_events"]["Insert"][] = [
       {
         event_key: "cleaning_daily_summary",
         // No user ids: the Discord sender @mentions an event's recipient.
-        payload: { title: summary.title, message: summary.message, summaryDate: day, ...summary.counts },
+        payload: { title: summary.title, message: summary.message, side, summaryDate: day, ...summary.counts },
       },
     ];
     const notice = buildMissesNotice(summary);
-    const coordinators = notice ? await loadCoordinatorIds(supabase) : [];
+    const coordinators = notice ? await loadCoordinatorIds(supabase, side) : [];
     if (notice && coordinators.length > 0) {
       events.push({
         event_key: "cleaning_misses",
-        payload: { ...notice, summaryDate: day, user_ids: coordinators },
+        payload: { ...notice, side, summaryDate: day, user_ids: coordinators },
       });
     }
 
@@ -220,27 +244,28 @@ export async function queueDailySummary(
 }
 
 /**
- * Monday's #cleaning post for a week that just went live. The caller passes
- * only weeks whose published_at it stamped in this run (an update filtered on
- * published_at is null), so each week posts once. If this insert fails the
- * post is lost rather than retried; a missing announcement is harmless and
- * re-sending risks a duplicate.
+ * Monday's #cleaning post for a week that just went live, one per side. The
+ * caller passes only weeks whose published_at it stamped in this run (an
+ * update filtered on published_at is null), so each week posts once per side.
+ * If this insert fails the post is lost rather than retried; a missing
+ * announcement is harmless and re-sending risks a duplicate. A side with no
+ * cleans on the week posts nothing.
  */
-export async function queueWeekPublished(supabase: Client, weekStart: string): Promise<AlertResult> {
+export async function queueWeekPublished(supabase: Client, weekStart: string, side: Side): Promise<AlertResult> {
   try {
-    const rows = (await loadWeekAssignments(supabase, weekStart)).filter((r) => r.status !== "skipped");
-    const labels = await loadItemLabels(supabase);
+    const rows = (await loadSideWeek(supabase, weekStart, side)).filter((r) => r.status !== "skipped");
+    if (rows.length === 0) return { status: "skipped" };
     const weekRows: WeekRow[] = rows.map((r) => ({
       date: r.date,
       half: r.half as SlotHalf,
-      itemName: labels.get(r.item_id)?.name ?? "Unknown item",
-      zoneName: labels.get(r.item_id)?.zoneName ?? "",
-      kind: labels.get(r.item_id)?.kind ?? "constant",
+      itemName: itemNameOf(r),
+      zoneName: zoneNameOf(r),
+      kind: kindOf(r),
     }));
-    const post = buildWeekPublished({ weekStart, rows: weekRows });
+    const post = buildWeekPublished({ side, weekStart, rows: weekRows });
     const { error } = await supabase.from("app_events").insert({
       event_key: "cleaning_week_published",
-      payload: { ...post, weekStart, planned: weekRows.length },
+      payload: { ...post, side, weekStart, planned: weekRows.length },
     });
     if (error) throw new Error(error.message);
     return { status: "queued" };
@@ -249,30 +274,33 @@ export async function queueWeekPublished(supabase: Client, weekStart: string): P
   }
 }
 
-/** Saturday's in-app "plan next week" reminder to the coordinators. */
+/** Saturday's in-app "plan next week" reminder to one side's coordinators. */
 export async function queuePlanReminder(
   supabase: Client,
-  { today, timeOfDay, timeZone, now }: { today: string; timeOfDay: string; timeZone: string; now: Date },
+  { side, today, timeOfDay, timeZone, now }: { side: Side; today: string; timeOfDay: string; timeZone: string; now: Date },
 ): Promise<AlertResult> {
   if (!isPlanReminderTime(today, timeOfDay)) return { status: "skipped" };
 
-  const claim = await claimToday(supabase, REMINDER_JOB, today, now);
+  const claim = await claimToday(supabase, alertJobName(REMINDER_JOB, side), today, now);
   if (claim.error) return { status: "error", error: claim.error };
   if (!claim.claimed) return { status: "already_sent" };
 
   try {
-    const coordinators = await loadCoordinatorIds(supabase);
+    const coordinators = await loadCoordinatorIds(supabase, side);
     if (coordinators.length === 0) return { status: "skipped" };
 
     const nextWeekStart = addDays(boardWeekStart(today), 7);
-    const [week, existing, items, lastDone, plannedBefore] = await Promise.all([
+    const [week, existing, allItems, lastDone, plannedBefore] = await Promise.all([
       loadWeek(supabase, nextWeekStart),
-      loadWeekAssignments(supabase, nextWeekStart),
+      loadSideWeek(supabase, nextWeekStart, side),
       loadPlanItems(supabase),
       loadLastDone(supabase, timeZone),
       loadPlannedBefore(supabase, nextWeekStart),
     ]);
-    const kindById = new Map(items.map((i) => [i.id, i.kind]));
+    const items = allItems.filter((item) => item.side === side);
+    // A side with no active items and nothing on its board has nothing to plan.
+    if (items.length === 0 && existing.length === 0) return { status: "skipped" };
+
     const tray = dueNotPlaced({
       weekStart: nextWeekStart,
       items,
@@ -282,10 +310,11 @@ export async function queuePlanReminder(
         date: e.date,
         half: e.half as SlotHalf,
         status: e.status as AssignmentStatus,
-        itemKind: kindById.get(e.item_id) ?? "constant",
+        itemKind: kindOf(e),
       })),
     });
     const reminder = buildPlanReminder({
+      side,
       nextWeekStart,
       built: Boolean(week?.built_at),
       planned: existing.filter((e) => e.status !== "skipped").length,
@@ -294,7 +323,7 @@ export async function queuePlanReminder(
 
     const { error } = await supabase.from("app_events").insert({
       event_key: "cleaning_plan_reminder",
-      payload: { ...reminder, weekStart: nextWeekStart, user_ids: coordinators },
+      payload: { ...reminder, side, weekStart: nextWeekStart, user_ids: coordinators },
     });
     if (error) throw new Error(error.message);
     return { status: "queued" };

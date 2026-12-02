@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 
 import { createServiceRoleClient } from "@/lib/supabase/server";
 import { loadStoreClock } from "@/app/(app)/cleaning/queries";
+import { SIDES, type Side } from "@/app/(app)/cleaning/sides";
 import { buildCleaningWeek } from "@/app/(app)/cleaning/week-build";
 import {
   queueDailySummary,
@@ -29,14 +30,20 @@ import { addDays, boardWeekStart, isoWeekday } from "@/app/(app)/cleaning/week-l
  *    post "week is live" to #cleaning. The week is live from Monday either
  *    way; the stamp only marks the post as sent, so it waits for a sensible
  *    hour instead of going out at midnight.
- * 5. Alerts (app/api/cron/cleaning/alerts.ts), each at most once a day: from
- *    6am, yesterday's summary to #cleaning plus a misses notice to the
- *    coordinators; Saturday from 10am, the "plan next week" reminder.
+ * 5. Alerts (app/api/cron/cleaning/alerts.ts), each at most once a day PER
+ *    SIDE of the house: from 6am, yesterday's summary to #cleaning plus a
+ *    misses notice to that side's coordinators; Saturday from 10am, the "plan
+ *    next week" reminder.
  *
- * Each step runs on its own: a failing close skips only the summary (whose
+ * It stays one job: the close and the build run once for the store (one week
+ * row, one claim), and only the alert steps loop over front and back of house.
+ *
+ * Each step runs on its own: a failing close skips only the summaries (whose
  * counts depend on it), and a failing build skips nothing else, so the
  * Saturday reminder still goes out in exactly the case a build is stuck
- * (PR #92 review). Any failure makes the response a 500 and is logged, so it
+ * (PR #92 review). Each side's alert is its own step too, with its own
+ * once-a-day claim, so one side erroring or having nothing to say never
+ * blocks the other. Any failure makes the response a 500 and is logged, so it
  * shows in Vercel's logs; the next hour retries it.
  */
 
@@ -113,7 +120,7 @@ async function run(request: NextRequest) {
   // weeks: a week whose build keeps failing would otherwise be announced as
   // live with nothing on it, and the stamp would stop the real post once the
   // build recovers.
-  const weekPosts: AlertResult[] = [];
+  const weekPosts: (AlertResult & { side: Side })[] = [];
   if (timeOfDay >= PUBLISH_FROM) {
     const { data: published, error: publishError } = await supabase
       .from("cleaning_weeks")
@@ -124,16 +131,26 @@ async function run(request: NextRequest) {
       .select("week_start");
     if (publishError) fail("publish", publishError.message);
     for (const week of published ?? []) {
-      weekPosts.push(noteAlert("week post", await queueWeekPublished(supabase, week.week_start)));
+      for (const side of SIDES) {
+        const result = noteAlert(`week post ${side}`, await queueWeekPublished(supabase, week.week_start, side));
+        weekPosts.push({ ...result, side });
+      }
     }
   }
 
   // The summary reports yesterday's misses, which only exist once the close
   // has run, so a run whose close failed leaves it for the next hour.
-  const summary = closeOk
-    ? noteAlert("daily summary", await queueDailySummary(supabase, { today, timeOfDay, now }))
-    : { status: "skipped" as const };
-  const reminder = noteAlert("plan reminder", await queuePlanReminder(supabase, { today, timeOfDay, timeZone, now }));
+  const summary = {} as Record<Side, AlertResult>;
+  const reminder = {} as Record<Side, AlertResult>;
+  for (const side of SIDES) {
+    summary[side] = closeOk
+      ? noteAlert(`daily summary ${side}`, await queueDailySummary(supabase, { side, today, timeOfDay, now }))
+      : { status: "skipped" as const };
+    reminder[side] = noteAlert(
+      `plan reminder ${side}`,
+      await queuePlanReminder(supabase, { side, today, timeOfDay, timeZone, now }),
+    );
+  }
 
   const body = { ok: errors.length === 0, today, closed, current, next, weekPosts, summary, reminder, errors };
   return NextResponse.json(body, { status: errors.length === 0 ? 200 : 500 });
