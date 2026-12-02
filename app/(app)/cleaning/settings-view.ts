@@ -1,7 +1,7 @@
 import { STORE_WEEKDAYS } from "@/app/(app)/cleaning/constants";
 
 /**
- * Pure helpers for /cleaning/settings (docs/CLEANING-PLAN.md "Screens").
+ * Pure helpers for /cleaning/[side]/settings (docs/CLEANING-PLAN.md "Screens").
  * Kept apart from the page and the actions so the slot-cap grid and the
  * coordinator picker can be tested without Supabase.
  */

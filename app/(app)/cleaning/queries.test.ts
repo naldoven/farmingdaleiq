@@ -1,8 +1,22 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import type { AcceptedCleanRow } from "@/app/(app)/cleaning/items/view";
-import { loadItemImageSources, loadLatestAcceptedCleanPhotos } from "@/app/(app)/cleaning/queries";
+import {
+  canPlanCleaningSide,
+  groupSlotCaps,
+  loadItemImageSources,
+  loadLatestAcceptedCleanPhotos,
+  lookupAssignmentSide,
+  lookupFindSide,
+  lookupItemSide,
+  lookupZoneSide,
+  requirePlannerForAssignment,
+  requirePlannerForFind,
+  requirePlannerForItem,
+  requirePlannerForZone,
+} from "@/app/(app)/cleaning/queries";
+import { PermissionError } from "@/lib/auth/permissions";
 import type { Database } from "@/lib/db/types";
 
 interface Call {
@@ -120,5 +134,109 @@ describe("loadItemImageSources", () => {
     expect([...sources.fallback.entries()]).toEqual([["no-ref", "done/no-ref-5.jpg"]]);
     const assignmentCall = calls.find((c) => c.table === "cleaning_assignments")!;
     expect(assignmentCall.ids).toEqual(["no-ref"]);
+  });
+});
+
+/**
+ * A one-table stand-in for the side lookups: records the select string and
+ * the id filter, and answers maybeSingle with `result`.
+ */
+function lookupClient(result: { data: unknown; error?: { message: string } | null }, rpcAnswer: unknown = true) {
+  const seen: { table: string; select: string; id: string | null } = { table: "", select: "", id: null };
+  const rpc = vi.fn(async () => ({ data: rpcAnswer, error: null }));
+  const client = {
+    rpc,
+    from(table: string) {
+      seen.table = table;
+      const builder = {
+        select(columns: string) {
+          seen.select = columns;
+          return builder;
+        },
+        eq(_column: string, id: string) {
+          seen.id = id;
+          return builder;
+        },
+        maybeSingle: async () => ({ error: null, ...result }),
+      };
+      return builder;
+    },
+  };
+  return { client: client as unknown as SupabaseClient<Database>, seen, rpc };
+}
+
+describe("side lookups for planner actions", () => {
+  it("reads a zone's side from the zone row", async () => {
+    const { client, seen } = lookupClient({ data: { side: "foh" } });
+    expect(await lookupZoneSide(client, "z1")).toBe("foh");
+    expect(seen).toMatchObject({ table: "cleaning_zones", id: "z1" });
+  });
+
+  it("reads an item's side through its zone, an assignment's through its item and zone, a find's through its zone", async () => {
+    expect(await lookupItemSide(lookupClient({ data: { zone: { side: "foh" } } }).client, "i1")).toBe("foh");
+    expect(
+      await lookupAssignmentSide(lookupClient({ data: { item: { zone: { side: "foh" } } } }).client, "a1"),
+    ).toBe("foh");
+    expect(await lookupFindSide(lookupClient({ data: { zone: { side: "boh" } } }).client, "f1")).toBe("boh");
+  });
+
+  it("returns null when the row, or the zone behind it, is not there", async () => {
+    expect(await lookupItemSide(lookupClient({ data: null }).client, "i1")).toBeNull();
+    expect(await lookupItemSide(lookupClient({ data: { zone: null } }).client, "i1")).toBeNull();
+    expect(await lookupAssignmentSide(lookupClient({ data: { item: null } }).client, "a1")).toBeNull();
+  });
+
+  it("fails closed on a database error instead of guessing a side", async () => {
+    const { client } = lookupClient({ data: null, error: { message: "boom" } });
+    await expect(lookupItemSide(client, "i1")).rejects.toThrow(/boom/);
+  });
+
+  it("requires planning rights for the side it found, and for no other", async () => {
+    const { client, rpc } = lookupClient({ data: { item: { zone: { side: "foh" } } } });
+    expect(await requirePlannerForAssignment(client, "a1")).toBe("foh");
+    expect(rpc).toHaveBeenCalledWith("can_plan_cleaning_side", { p_side: "foh" });
+    expect(rpc).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a planner of the other side", async () => {
+    const { client } = lookupClient({ data: { zone: { side: "boh" } } }, false);
+    await expect(requirePlannerForItem(client, "i1")).rejects.toBeInstanceOf(PermissionError);
+  });
+
+  it("checks nothing for a row that does not exist, and says so with null", async () => {
+    const { client, rpc } = lookupClient({ data: null });
+    expect(await requirePlannerForFind(client, "f1")).toBeNull();
+    expect(await requirePlannerForZone(client, "z1")).toBeNull();
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("canPlanCleaningSide fails closed on an error or a throw", async () => {
+    const erroring = { rpc: async () => ({ data: true, error: { message: "x" } }) } as unknown as SupabaseClient<Database>;
+    const throwing = {
+      rpc: async () => {
+        throw new Error("network");
+      },
+    } as unknown as SupabaseClient<Database>;
+    expect(await canPlanCleaningSide(erroring, "boh")).toBe(false);
+    expect(await canPlanCleaningSide(throwing, "boh")).toBe(false);
+  });
+});
+
+describe("groupSlotCaps", () => {
+  it("keeps each side's grid apart", () => {
+    const caps = groupSlotCaps([
+      { side: "boh", weekday: 1, half: "am", max_variables: 3 },
+      { side: "foh", weekday: 1, half: "am", max_variables: 1 },
+      { side: "foh", weekday: 2, half: "pm", max_variables: 2 },
+    ]);
+    expect(caps.boh.get("1|am")).toBe(3);
+    expect(caps.foh.get("1|am")).toBe(1);
+    expect(caps.foh.get("2|pm")).toBe(2);
+    expect(caps.boh.has("2|pm")).toBe(false);
+  });
+
+  it("gives a side with no rows an empty grid rather than the other side's", () => {
+    const caps = groupSlotCaps([{ side: "boh", weekday: 1, half: "am", max_variables: 3 }]);
+    expect(caps.foh.size).toBe(0);
   });
 });

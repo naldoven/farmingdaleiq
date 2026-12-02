@@ -4,7 +4,14 @@ import { revalidatePath } from "next/cache";
 
 import type { ActionResult } from "@/app/(app)/cleaning/action-types";
 import { PHOTO_BUCKET } from "@/app/(app)/cleaning/constants";
-import { loadStoreClock, requireCleaningPlanner } from "@/app/(app)/cleaning/queries";
+import {
+  loadStoreClock,
+  lookupZoneSide,
+  requireCleaningPlanner,
+  requireCleaningPlannerSide,
+  requirePlannerForFind,
+} from "@/app/(app)/cleaning/queries";
+import { cleaningPaths } from "@/app/(app)/cleaning/sides";
 import { convertFindSchema, findIdSchema, type ItemDetailsInput } from "@/app/(app)/cleaning/validation";
 import { toActionError } from "@/lib/errors/action-error";
 import { createClient } from "@/lib/supabase/server";
@@ -15,14 +22,15 @@ import { createClient } from "@/lib/supabase/server";
  * Posting a find goes through app/api/cleaning/finds instead, because it
  * carries a photo.
  *
- * Planning rights are the cleaning.plan key OR the coordinator tag, so the
- * guard is requireCleaningPlanner; RLS on the finds and items tables
- * re-checks the same can_plan_cleaning() helper.
+ * Planning rights are the cleaning.plan key OR a coordinator tag, so the
+ * first guard is requireCleaningPlanner; each action then reads the side of
+ * the find (through its area) from the database and requires planning rights
+ * for it. RLS on the finds and items tables re-checks the same rule
+ * (can_plan_cleaning_side).
  */
 
 function revalidateFinds() {
-  revalidatePath("/cleaning/finds");
-  revalidatePath("/cleaning/items");
+  for (const path of cleaningPaths("finds", "items")) revalidatePath(path);
 }
 
 /** `finds/<uuid>.<ext>`, the only shape the table's check constraint allows. */
@@ -45,6 +53,14 @@ export async function convertFind(input: { findId: string; details: ItemDetailsI
     const supabase = await createClient();
     await requireCleaningPlanner(supabase);
     const parsed = convertFindSchema.parse(input);
+
+    // The find's own side, and the side of the area the new item is put in:
+    // a front of house planner may not make a back of house item out of a find.
+    const findSide = await requirePlannerForFind(supabase, parsed.findId);
+    if (!findSide) return { ok: false, error: "That find was not found. It may have been deleted." };
+    const itemSide = await lookupZoneSide(supabase, parsed.details.zone_id);
+    if (!itemSide) return { ok: false, error: "That area was not found." };
+    if (itemSide !== findSide) await requireCleaningPlannerSide(supabase, itemSide);
 
     const { data: find, error: findError } = await supabase
       .from("cleaning_atd_finds")
@@ -159,6 +175,8 @@ export async function deleteFind(input: { id: string }): Promise<ActionResult> {
     const supabase = await createClient();
     await requireCleaningPlanner(supabase);
     const { id } = findIdSchema.parse(input);
+    // Already gone is what a double tap wants, so a missing find is a success.
+    if (!(await requirePlannerForFind(supabase, id))) return { ok: true, data: undefined };
 
     const { data: deleted, error } = await supabase
       .from("cleaning_atd_finds")

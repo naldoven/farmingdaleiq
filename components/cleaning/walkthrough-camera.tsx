@@ -129,12 +129,15 @@ export function WalkthroughCamera({
   items,
   exitHref,
   userId,
+  sideLabel = null,
   presetItemId = null,
 }: {
   zones: WalkthroughZone[];
   items: WalkthroughItem[];
   exitHref: string;
   userId: string;
+  /** "Back of house" or "Front of house": the walk covers one side, and the camera says which. */
+  sideLabel?: string | null;
   /** The master-list "Add photo" link: the first shot attaches to this item. */
   presetItemId?: string | null;
 }) {
@@ -552,6 +555,10 @@ export function WalkthroughCamera({
               })}
             </div>
           </div>
+
+          {sideLabel ? (
+            <p className="px-4 pb-1 text-[13px] font-bold text-[#ffffffb3]">{sideLabel} walkthrough</p>
+          ) : null}
 
           {/* Viewfinder */}
           <div className="relative flex-1 overflow-hidden">

@@ -2,16 +2,18 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 
 import type { Database } from "@/lib/db/types";
 import type { ItemKind } from "@/app/(app)/cleaning/constants";
+import { chunk } from "@/app/(app)/cleaning/items/view";
 import { loadLastDone, loadPlannedBefore, loadSlotCaps, loadWeekAssignments } from "@/app/(app)/cleaning/queries";
+import { DEFAULT_SIDE, sideOf, type Side } from "@/app/(app)/cleaning/sides";
 import {
   addDays,
   currentHalf,
-  planWeek,
   projectLastDone,
   type AssignmentStatus,
   type PlanItem,
   type SlotHalf,
 } from "@/app/(app)/cleaning/week-logic";
+import { planWeekBySide } from "@/app/(app)/cleaning/week-sides";
 
 type Client = SupabaseClient<Database>;
 
@@ -24,18 +26,21 @@ export type BuildResult =
   | { status: "busy" }
   | { status: "past" };
 
+/** A plan item plus the side of its zone, so callers can split the list without a second lookup. */
+export type SidedPlanItem = PlanItem & { side: Side };
+
 /**
- * Loads the active master list (active zones only, so hidden FOH zones never
- * reach a BOH week) in the shape planWeek reads.
+ * Loads the active master list (active zones only, so a switched-off zone
+ * never reaches a week) in the shape planWeek reads, with each item's side.
  */
-export async function loadPlanItems(supabase: Client): Promise<PlanItem[]> {
+export async function loadPlanItems(supabase: Client): Promise<SidedPlanItem[]> {
   const [{ data: zones, error: zonesError }, { data: items, error: itemsError }] = await Promise.all([
-    supabase.from("cleaning_zones").select("id").eq("active", true),
+    supabase.from("cleaning_zones").select("id, side").eq("active", true),
     supabase.from("cleaning_items").select("*").eq("status", "active"),
   ]);
   if (zonesError) throw new Error(`Could not load zones: ${zonesError.message}`);
   if (itemsError) throw new Error(`Could not load the master list: ${itemsError.message}`);
-  const activeZones = new Set((zones ?? []).map((z) => z.id));
+  const activeZones = new Map((zones ?? []).map((z) => [z.id, sideOf(z.side)]));
   return (items ?? [])
     .filter((i) => activeZones.has(i.zone_id))
     .map((i) => ({
@@ -47,7 +52,33 @@ export async function loadPlanItems(supabase: Client): Promise<PlanItem[]> {
       interval_weeks: i.interval_weeks,
       start_on: i.start_on,
       sort: i.sort,
+      side: activeZones.get(i.zone_id)!,
     }));
+}
+
+/**
+ * Kind and side for items already on the board but not in the active list
+ * (retired, or in a switched-off zone), so their cleans still count against
+ * the right side's cap. Batched: a week with both sides can hold enough ids
+ * to make a single `in` filter's URL too long.
+ */
+async function loadBoardItemInfo(
+  supabase: Client,
+  ids: string[],
+): Promise<Map<string, { kind: ItemKind; side: Side }>> {
+  const info = new Map<string, { kind: ItemKind; side: Side }>();
+  if (ids.length === 0) return info;
+  const { data: zones, error: zonesError } = await supabase.from("cleaning_zones").select("id, side");
+  if (zonesError) throw new Error(`Could not load zones: ${zonesError.message}`);
+  const zoneSide = new Map((zones ?? []).map((z) => [z.id, sideOf(z.side)]));
+  for (const batch of chunk(ids, 100)) {
+    const { data, error } = await supabase.from("cleaning_items").select("id, kind, zone_id").in("id", batch);
+    if (error) throw new Error(`Could not load the week's items: ${error.message}`);
+    for (const row of data ?? []) {
+      info.set(row.id, { kind: row.kind as ItemKind, side: zoneSide.get(row.zone_id) ?? DEFAULT_SIDE });
+    }
+  }
+  return info;
 }
 
 /**
@@ -104,20 +135,25 @@ export async function buildCleaningWeek(
     loadPlannedBefore(supabase, weekStart),
   ]);
 
-  // Kind comes from the item, including retired ones still on the board, so
-  // the cap count matches what the store will actually see that day.
+  // Kind and side come from the item, including retired ones still on the
+  // board, so the cap count matches what the store will actually see that
+  // day and lands on the side that owns the slot.
   const kindById = new Map(items.map((i) => [i.id, i.kind]));
-  const missingKinds = existing.map((e) => e.item_id).filter((id) => !kindById.has(id));
-  if (missingKinds.length > 0) {
-    const { data } = await supabase.from("cleaning_items").select("id, kind").in("id", missingKinds);
-    for (const row of data ?? []) kindById.set(row.id, row.kind as ItemKind);
+  const itemSide = new Map<string, Side>(items.map((i) => [i.id, i.side]));
+  const missing = [...new Set(existing.map((e) => e.item_id).filter((id) => !kindById.has(id)))];
+  for (const [id, row] of await loadBoardItemInfo(supabase, missing)) {
+    kindById.set(id, row.kind);
+    itemSide.set(id, row.side);
   }
 
-  const { inserts, tray } = planWeek({
+  // One build for the store, planned once per side: each side fills its own
+  // caps from its own items. The union is written in one statement below.
+  const { inserts, tray } = planWeekBySide({
     weekStart,
     fromDate: today > weekStart ? today : weekStart,
     fromHalf: today >= weekStart ? currentHalf(timeOfDay) : "am",
     items,
+    itemSide,
     caps,
     lastDone: projectLastDone(lastDone, plannedBefore),
     existing: existing.map((e) => ({

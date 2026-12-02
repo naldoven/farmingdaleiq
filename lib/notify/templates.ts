@@ -111,8 +111,8 @@ const DEFAULT_LINKS: Partial<Record<EventKey, string>> = {
   catering_driver_reminder: "/catering/drivers",
   catering_driver_escalation: "/catering/drivers",
   catering_driver_assigned: "/",
-  cleaning_misses: "/cleaning/week",
-  cleaning_plan_reminder: "/cleaning/week",
+  cleaning_misses: "/cleaning/boh/week",
+  cleaning_plan_reminder: "/cleaning/boh/week",
   guest_recovery_spotlight: "/guest-recovery",
 };
 

@@ -11,6 +11,7 @@ import {
   NAME_MAX,
   NOTE_MAX,
 } from "@/app/(app)/cleaning/constants";
+import { SIDES } from "@/app/(app)/cleaning/sides";
 
 /**
  * Input validation for the Cleaning walkthrough route and master-list
@@ -159,7 +160,15 @@ export const weekStartSchema = z.object({
   weekStart: isoDate.refine((v) => new Date(`${v}T00:00:00Z`).getUTCDay() === 1, "Weeks start Monday."),
 });
 
+/**
+ * Which side an action is about. For a slot-cap save or a coordinator tag it
+ * names the grid or the tag; for every other planner action the side is read
+ * from the row in the database and none is accepted from the client.
+ */
+export const sideSchema = z.enum(SIDES, { message: "Pick front or back of house" });
+
 export const slotCapsSchema = z.object({
+  side: sideSchema,
   caps: z
     .array(
       z.object({
@@ -174,7 +183,7 @@ export const slotCapsSchema = z.object({
 
 export const zoneActiveSchema = z.object({ id: z.string().uuid(), active: z.boolean() });
 
-export const coordinatorSchema = z.object({ userId: z.string().uuid() });
+export const coordinatorSchema = z.object({ userId: z.string().uuid(), side: sideSchema });
 
 // Found and fixed (docs/CLEANING-PLAN.md "Decisions": ATD log) -----------------------
 

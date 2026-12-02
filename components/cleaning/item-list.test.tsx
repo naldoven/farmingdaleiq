@@ -37,6 +37,7 @@ describe("ItemList due dots", () => {
   it("shows a red, yellow or green dot with its meaning in words and the next due date", () => {
     render(
       <ItemList
+        side="boh"
         zones={[ZONE]}
         canPlan={false}
         rows={[
@@ -78,6 +79,7 @@ describe("ItemList due dots", () => {
   it("reads 'Due now' for an item with no clean and no start date", () => {
     render(
       <ItemList
+        side="boh"
         zones={[ZONE]}
         canPlan={false}
         rows={[
@@ -99,6 +101,7 @@ describe("ItemList due dots", () => {
   it("gives a constant its last-cleaned date and no dot", () => {
     render(
       <ItemList
+        side="boh"
         zones={[ZONE]}
         canPlan={false}
         rows={[row({ id: "a", name: "Boards deep clean", cadence: "Tue, Fri PM", lastCleanedLabel: "Last cleaned Oct 20, 2026" })]}
@@ -109,7 +112,7 @@ describe("ItemList due dots", () => {
   });
 
   it("shows a draft with neither a dot nor a last-cleaned line", () => {
-    render(<ItemList zones={[ZONE]} canPlan={false} rows={[row({ id: "a", name: "New vent", status: "draft" })]} />);
+    render(<ItemList side="boh" zones={[ZONE]} canPlan={false} rows={[row({ id: "a", name: "New vent", status: "draft" })]} />);
     expect(screen.getByText("New vent")).toBeInTheDocument();
     expect(screen.queryByText(/last cleaned|never cleaned/i)).not.toBeInTheDocument();
     expect(screen.queryByRole("img", { name: /overdue|due this week|not due/i })).not.toBeInTheDocument();
@@ -125,14 +128,14 @@ describe("ItemList needs photo", () => {
   ];
 
   it("counts active items without a photo and shows no Add photo button until the filter is on", () => {
-    render(<ItemList zones={[ZONE]} canPlan={false} rows={rows} />);
+    render(<ItemList side="boh" zones={[ZONE]} canPlan={false} rows={rows} />);
     expect(screen.getByRole("button", { name: /Needs photo 2/ })).toHaveAttribute("aria-pressed", "false");
     expect(screen.queryByRole("link", { name: /Add photo/ })).toBeNull();
     expect(screen.getByText("Mop sink")).toBeInTheDocument();
   });
 
   it("narrows the list to those items and links each to the camera for that item", () => {
-    render(<ItemList zones={[ZONE]} canPlan={false} rows={rows} />);
+    render(<ItemList side="boh" zones={[ZONE]} canPlan={false} rows={rows} />);
     fireEvent.click(screen.getByRole("button", { name: /Needs photo 2/ }));
     expect(screen.getByText("Hood filters")).toBeInTheDocument();
     expect(screen.getByText("Boards")).toBeInTheDocument();
@@ -140,14 +143,14 @@ describe("ItemList needs photo", () => {
     expect(screen.queryByText("New vent")).toBeNull();
     expect(screen.getByRole("link", { name: "Add photo: Hood filters" })).toHaveAttribute(
       "href",
-      "/cleaning/walkthrough?item=a",
+      "/cleaning/boh/walkthrough?item=a",
     );
     fireEvent.click(screen.getByRole("button", { name: /Needs photo 2/ }));
     expect(screen.getByText("Mop sink")).toBeInTheDocument();
   });
 
   it("hides the chip when every active item has a photo", () => {
-    render(<ItemList zones={[ZONE]} canPlan={false} rows={[row({ id: "b", name: "Mop sink" })]} />);
+    render(<ItemList side="boh" zones={[ZONE]} canPlan={false} rows={[row({ id: "b", name: "Mop sink" })]} />);
     expect(screen.queryByRole("button", { name: /Needs photo/ })).toBeNull();
   });
 });

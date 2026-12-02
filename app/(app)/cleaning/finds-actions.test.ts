@@ -10,6 +10,37 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("@/lib/supabase/server", () => ({ createClient: vi.fn() }));
 
+/**
+ * The side lookups are covered in queries.test.ts. Here they answer from
+ * `sides`, so each case can say which side the find and the target area are
+ * on and which sides the caller plans.
+ */
+const sides = vi.hoisted(() => ({
+  find: "boh" as string | null,
+  zone: "boh" as string | null,
+  plans: ["boh", "foh"] as string[],
+  checked: [] as string[],
+}));
+
+vi.mock("@/app/(app)/cleaning/queries", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/app/(app)/cleaning/queries")>();
+  const { PermissionError } = await import("@/lib/auth/permissions");
+  const need = (side: string) => {
+    sides.checked.push(side);
+    if (!sides.plans.includes(side)) throw new PermissionError("cleaning.plan");
+  };
+  return {
+    ...actual,
+    requirePlannerForFind: async () => {
+      if (sides.find === null) return null;
+      need(sides.find);
+      return sides.find;
+    },
+    lookupZoneSide: async () => sides.zone,
+    requireCleaningPlannerSide: async (_client: unknown, side: string) => need(side),
+  };
+});
+
 import { revalidatePath } from "next/cache";
 
 import { convertFind, deleteFind } from "@/app/(app)/cleaning/finds-actions";
@@ -108,6 +139,10 @@ const CLAIMED = { "cleaning_atd_finds.update": { data: [{ id: FIND_ID }], error:
 
 beforeEach(() => {
   vi.clearAllMocks();
+  sides.find = "boh";
+  sides.zone = "boh";
+  sides.plans = ["boh", "foh"];
+  sides.checked = [];
 });
 
 afterEach(() => {
@@ -173,8 +208,42 @@ describe("convertFind", () => {
     expect(photoRow.storage_path).toBe(`items/${photoRow.id}.jpg`);
     expect(copy).toHaveBeenCalledWith(`finds/${FIND_ID}.jpg`, photoRow.storage_path);
 
-    expect(mockRevalidate).toHaveBeenCalledWith("/cleaning/finds");
-    expect(mockRevalidate).toHaveBeenCalledWith("/cleaning/items");
+    for (const path of ["/cleaning/boh/finds", "/cleaning/foh/finds", "/cleaning/boh/items", "/cleaning/foh/items"]) {
+      expect(mockRevalidate).toHaveBeenCalledWith(path);
+    }
+  });
+
+  it("refuses a front coordinator on a back find, and a back item made from a front find, before any write", async () => {
+    sides.plans = ["foh"];
+    const back = useClient({ canPlan: true, responses: { ...STORE, ...OPEN_FIND, ...CLAIMED } });
+    sides.find = "boh";
+    expect(await convertFind({ findId: FIND_ID, details: DETAILS })).toEqual(DENIED);
+
+    // Her own find, but the item would be put in a back area.
+    sides.find = "foh";
+    sides.zone = "boh";
+    expect(await convertFind({ findId: FIND_ID, details: DETAILS })).toEqual(DENIED);
+    expect(back.writes("cleaning_items", "insert")).toEqual([]);
+    expect(back.writes("cleaning_atd_finds", "update")).toEqual([]);
+  });
+
+  it("lets a front coordinator turn a front find into a front item", async () => {
+    sides.plans = ["foh"];
+    sides.find = "foh";
+    sides.zone = "foh";
+    const { writes } = useClient({ canPlan: true, responses: { ...STORE, ...OPEN_FIND, ...CLAIMED } });
+    expect((await convertFind({ findId: FIND_ID, details: DETAILS })).ok).toBe(true);
+    expect(writes("cleaning_items", "insert")).toHaveLength(1);
+  });
+
+  it("says so when the find or the target area does not exist", async () => {
+    const { writes } = useClient({ canPlan: true, responses: { ...STORE, ...OPEN_FIND, ...CLAIMED } });
+    sides.find = null;
+    expect((await convertFind({ findId: FIND_ID, details: DETAILS })).ok).toBe(false);
+    sides.find = "boh";
+    sides.zone = null;
+    expect(await convertFind({ findId: FIND_ID, details: DETAILS })).toEqual({ ok: false, error: "That area was not found." });
+    expect(writes("cleaning_items", "insert")).toEqual([]);
   });
 
   it("keeps the photo's extension for the copy", async () => {
@@ -327,7 +396,20 @@ describe("deleteFind", () => {
       ["eq", ["id", FIND_ID]],
       ["is", ["converted_item_id", null]],
     ]);
-    expect(mockRevalidate).toHaveBeenCalledWith("/cleaning/finds");
+    expect(mockRevalidate).toHaveBeenCalledWith("/cleaning/boh/finds");
+    expect(mockRevalidate).toHaveBeenCalledWith("/cleaning/foh/finds");
+  });
+
+  it("refuses a coordinator of the other side, reading the find's side from the database", async () => {
+    sides.plans = ["foh"];
+    sides.find = "boh";
+    const { writes } = useClient({
+      canPlan: true,
+      responses: { "cleaning_atd_finds.delete": { data: [{ id: FIND_ID }], error: null } },
+    });
+    expect(await deleteFind({ id: FIND_ID })).toEqual(DENIED);
+    expect(sides.checked).toEqual(["boh"]);
+    expect(writes("cleaning_atd_finds", "delete")).toEqual([]);
   });
 
   it("keeps a find that is already on the master list", async () => {

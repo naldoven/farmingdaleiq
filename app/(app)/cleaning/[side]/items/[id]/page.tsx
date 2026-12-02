@@ -1,7 +1,10 @@
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 
+import { resolveSide } from "@/app/(app)/cleaning/side-route";
+import { cleaningPath, sideOf } from "@/app/(app)/cleaning/sides";
 import {
   canPlanCleaning,
+  canPlanCleaningSide,
   loadLatestPhotos,
   loadZones,
   signPhotoUrls,
@@ -9,16 +12,19 @@ import {
 import { isUuid, itemCadence, itemToDetailsValue, parseMarkup } from "@/app/(app)/cleaning/items/view";
 import { ItemEditor } from "@/components/cleaning/item-editor";
 import { PhotoWithMarkup } from "@/components/cleaning/photo-with-markup";
+import { SideHeader } from "@/components/cleaning/side-header";
 import { SectionCard, StatusBadge } from "@/components/mobile";
 import { PermissionError, hasPermission } from "@/lib/auth/permissions";
 import { createClient } from "@/lib/supabase/server";
 import { formatStoreDateTime } from "@/lib/time";
 
 /**
- * /cleaning/items/[id]: one master-list item with its full photo and
- * drawing. Planners edit, approve, retire or delete here; everyone else with
- * access sees the same page read-only. Not a nav route; it opens from the
- * list.
+ * /cleaning/[side]/items/[id]: one master-list item with its full photo and
+ * drawing. Planners of the item's side edit, approve, retire or delete here;
+ * everyone else with access sees the same page read-only. Not a nav route; it
+ * opens from the list. An item that lives on the other side redirects to that
+ * side's URL, so an old link or a find's "On the master list" never shows an
+ * item under the wrong heading.
  */
 export const metadata = { title: "Cleaning item" };
 
@@ -28,15 +34,13 @@ const STATUS_BADGE = {
   retired: { tone: "neutral", label: "Retired" },
 } as const;
 
-export default async function CleaningItemPage({ params }: { params: Promise<{ id: string }> }) {
+export default async function CleaningItemPage({ params }: { params: Promise<{ side: string; id: string }> }) {
+  const side = await resolveSide(params);
   const { id } = await params;
 
   const supabase = await createClient();
-  const [canComplete, canPlan] = await Promise.all([
-    hasPermission("cleaning.complete"),
-    canPlanCleaning(supabase),
-  ]);
-  if (!canComplete && !canPlan) {
+  const [canComplete, canPlanAny] = await Promise.all([hasPermission("cleaning.complete"), canPlanCleaning(supabase)]);
+  if (!canComplete && !canPlanAny) {
     throw new PermissionError("cleaning.complete");
   }
 
@@ -62,11 +66,17 @@ export default async function CleaningItemPage({ params }: { params: Promise<{ i
   const takenBy = takerResult.data?.name ?? null;
 
   const zone = zones.find((z) => z.id === item.zone_id) ?? null;
+  // The item's own side, from its area (unresolved is back of house, as
+  // everywhere else). Compared before anything else is shown.
+  const itemSide = sideOf(zone?.side);
+  if (itemSide !== side) redirect(cleaningPath(itemSide, `items/${id}`));
+  const canPlan = await canPlanCleaningSide(supabase, itemSide);
   const badge = STATUS_BADGE[item.status as keyof typeof STATUS_BADGE] ?? STATUS_BADGE.draft;
   const status = item.status === "active" || item.status === "retired" ? item.status : "draft";
 
   return (
     <div className="mx-auto flex w-full max-w-xl flex-col gap-4">
+      <SideHeader side={side} sub="items" />
       <div className="flex flex-col gap-2">
         <h1 className="break-words text-[22px] font-bold leading-tight text-ink">{item.name}</h1>
         <div className="flex flex-wrap items-center gap-2">
@@ -108,7 +118,13 @@ export default async function CleaningItemPage({ params }: { params: Promise<{ i
           status={status}
           initial={itemToDetailsValue(item)}
           // Only what the form needs crosses to the browser.
-          zones={zones.map(({ id: zoneId, name, color, side }) => ({ id: zoneId, name, color, side }))}
+          zones={zones.map(({ id: zoneId, name, color, side: zoneSide }) => ({
+            id: zoneId,
+            name,
+            color,
+            side: zoneSide,
+          }))}
+          side={side}
         />
       ) : (
         <SectionCard title="Details">

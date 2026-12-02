@@ -14,19 +14,37 @@ const ID = "11111111-1111-4111-8111-111111111111";
 
 interface FakeOptions {
   canPlan?: boolean;
+  /** Sides the caller plans. Defaults to both when canPlan is true. */
+  planSides?: string[];
+  /** The side the database says the clean is on (null: no such clean). */
+  rowSide?: string | null;
   rejectResult?: string | null;
   rejectError?: { code?: string; message: string } | null;
 }
 
-/** Just enough client for requireCleaningPlanner, loadStoreClock and the reject call. */
-function fakeSupabase({ canPlan = true, rejectResult = "rejected", rejectError = null }: FakeOptions = {}) {
-  const rpc = vi.fn(async (name: string) => {
-    if (name === "can_plan_cleaning") return { data: canPlan, error: null };
+/**
+ * Just enough client for requireCleaningPlanner, the clean's side lookup,
+ * loadStoreClock and the reject call.
+ */
+function fakeSupabase({
+  canPlan = true,
+  planSides = canPlan ? ["boh", "foh"] : [],
+  rowSide = "boh",
+  rejectResult = "rejected",
+  rejectError = null,
+}: FakeOptions = {}) {
+  const rpc = vi.fn(async (name: string, args?: { p_side?: string }) => {
+    if (name === "can_plan_cleaning") return { data: planSides.length > 0, error: null };
+    if (name === "can_plan_cleaning_side") return { data: planSides.includes(args?.p_side ?? ""), error: null };
     if (name === "reject_cleaning_assignment") return { data: rejectResult, error: rejectError };
     throw new Error(`unexpected rpc ${name}`);
   });
-  const from = vi.fn(() => ({
-    select: () => ({ limit: () => ({ maybeSingle: async () => ({ data: { timezone: "America/New_York" }, error: null }) }) }),
+  const from = vi.fn((table: string) => ({
+    select: () =>
+      table === "cleaning_assignments"
+        ? // The side lookup: assignment, then its item, then that item's zone.
+          { eq: () => ({ maybeSingle: async () => ({ data: rowSide ? { item: { zone: { side: rowSide } } } : null, error: null }) }) }
+        : { limit: () => ({ maybeSingle: async () => ({ data: { timezone: "America/New_York" }, error: null }) }) },
   }));
   return { rpc, from };
 }
@@ -100,8 +118,42 @@ describe("rejectClean", () => {
 
     await rejectClean({ id: ID, note: "Not clean" });
 
-    expect(revalidatePath).toHaveBeenCalledWith("/cleaning");
-    expect(revalidatePath).toHaveBeenCalledWith("/cleaning/week");
+    for (const path of ["/cleaning/boh", "/cleaning/foh", "/cleaning/boh/week", "/cleaning/foh/week"]) {
+      expect(revalidatePath).toHaveBeenCalledWith(path);
+    }
+  });
+
+  it("checks the clean's own side, read from the database: a front coordinator cannot send a back clean back", async () => {
+    vi.setSystemTime(new Date("2026-10-28T14:00:00Z"));
+    const client = fakeSupabase({ planSides: ["foh"], rowSide: "boh" });
+    createClient.mockResolvedValue(client);
+
+    const result = await rejectClean({ id: ID, note: "Not clean" });
+
+    expect(result).toEqual({ ok: false, error: "You don't have permission to do this." });
+    expect(client.rpc).toHaveBeenCalledWith("can_plan_cleaning_side", { p_side: "boh" });
+    expect(rejectCall(client)).toBeUndefined();
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it("lets a front coordinator send back a front clean", async () => {
+    vi.setSystemTime(new Date("2026-10-28T14:00:00Z"));
+    const client = fakeSupabase({ planSides: ["foh"], rowSide: "foh" });
+    createClient.mockResolvedValue(client);
+
+    expect(await rejectClean({ id: ID, note: "Not clean" })).toEqual({ ok: true, data: undefined });
+    expect(rejectCall(client)).toBeDefined();
+  });
+
+  it("reports a clean that does not exist without calling the database function", async () => {
+    vi.setSystemTime(new Date("2026-10-28T14:00:00Z"));
+    const client = fakeSupabase({ rowSide: null });
+    createClient.mockResolvedValue(client);
+
+    const result = await rejectClean({ id: ID, note: "Not clean" });
+
+    expect(result.ok).toBe(false);
+    expect(rejectCall(client)).toBeUndefined();
   });
 
   it("refuses anyone without planning rights and never reaches the database function", async () => {

@@ -41,7 +41,9 @@ type Result = { data?: unknown; error?: { message: string; code?: string } | nul
  * Chainable stand-in for the supabase-js builder: every method returns the
  * builder, and awaiting it (or maybeSingle) yields the table's preset result.
  */
-function makeClient(options: { canPlan: boolean; tables?: Record<string, Result> }) {
+function makeClient(options: { canPlan?: boolean; planSides?: string[]; tables?: Record<string, Result> }) {
+  // canPlan means both sides; planSides is a coordinator tagged for some of them.
+  const planSides = options.planSides ?? (options.canPlan ? ["boh", "foh"] : []);
   const builders: Record<string, Record<string, ReturnType<typeof vi.fn>>> = {};
   const from = vi.fn((table: string) => {
     const result = options.tables?.[table] ?? { data: null, error: null };
@@ -56,7 +58,13 @@ function makeClient(options: { canPlan: boolean; tables?: Record<string, Result>
     builders[table] = builder;
     return builder;
   });
-  const client = { rpc: vi.fn(async () => ({ data: options.canPlan, error: null })), from };
+  const client = {
+    rpc: vi.fn(async (name: string, args?: { p_side: string }) => ({
+      data: name === "can_plan_cleaning_side" ? planSides.includes(args?.p_side ?? "") : planSides.length > 0,
+      error: null,
+    })),
+    from,
+  };
   return { client, from, builders };
 }
 
@@ -80,7 +88,7 @@ describe("planner-only actions", () => {
   it("refuse a caller without planning rights and never touch a table", async () => {
     const { from } = useClient({ canPlan: false });
 
-    expect(await saveSlotCaps({ caps: ALL_CAPS })).toEqual(DENIED);
+    expect(await saveSlotCaps({ side: "boh", caps: ALL_CAPS })).toEqual(DENIED);
     expect(await setZoneActive({ id: ZONE_ID, active: true })).toEqual(DENIED);
     expect(from).not.toHaveBeenCalled();
     expect(mockRevalidate).not.toHaveBeenCalled();
@@ -96,45 +104,64 @@ describe("coordinator tag actions", () => {
     // canPlan is true: the caller can plan, yet still cannot hand out the tag.
     const { from } = useClient({ canPlan: true });
 
-    expect(await addCoordinator({ userId: USER_ID })).toEqual(DENIED);
-    expect(await removeCoordinator({ userId: USER_ID })).toEqual(DENIED);
+    expect(await addCoordinator({ userId: USER_ID, side: "boh" })).toEqual(DENIED);
+    expect(await removeCoordinator({ userId: USER_ID, side: "boh" })).toEqual(DENIED);
     expect(mockRequirePermission).toHaveBeenCalledWith("cleaning.plan");
     expect(from).not.toHaveBeenCalled();
   });
 });
 
 describe("saveSlotCaps", () => {
-  it("upserts all twelve slots on (weekday, half) and refreshes the board", async () => {
+  it("upserts all twelve slots on (side, weekday, half) and refreshes both sides' boards", async () => {
     const { builders } = useClient({ canPlan: true });
     const caps = ALL_CAPS.map((c) => (c.weekday === 4 && c.half === "am" ? { ...c, maxVariables: 0 } : c));
 
-    expect(await saveSlotCaps({ caps })).toEqual({ ok: true, data: undefined });
+    expect(await saveSlotCaps({ side: "boh", caps })).toEqual({ ok: true, data: undefined });
 
     const upsert = builders.cleaning_slot_caps!.upsert!;
     const [rows, options] = upsert.mock.calls[0]!;
     expect(rows).toHaveLength(12);
-    expect(rows).toContainEqual({ weekday: 4, half: "am", max_variables: 0 });
-    expect(options).toEqual({ onConflict: "weekday,half" });
-    expect(mockRevalidate).toHaveBeenCalledWith("/cleaning/settings");
-    expect(mockRevalidate).toHaveBeenCalledWith("/cleaning/week");
+    expect(rows).toContainEqual({ side: "boh", weekday: 4, half: "am", max_variables: 0 });
+    expect(options).toEqual({ onConflict: "side,weekday,half" });
+    expect(mockRevalidate).toHaveBeenCalledWith("/cleaning/boh/settings");
+    expect(mockRevalidate).toHaveBeenCalledWith("/cleaning/foh/settings");
+    expect(mockRevalidate).toHaveBeenCalledWith("/cleaning/boh/week");
+    expect(mockRevalidate).toHaveBeenCalledWith("/cleaning/foh/week");
+  });
+
+  it("saves the front's grid under the front, never touching the back's rows", async () => {
+    const { builders, client } = useClient({ canPlan: true });
+    await saveSlotCaps({ side: "foh", caps: ALL_CAPS });
+    const [rows] = builders.cleaning_slot_caps!.upsert!.mock.calls[0]!;
+    expect((rows as { side: string }[]).every((row) => row.side === "foh")).toBe(true);
+    expect(client.rpc).toHaveBeenCalledWith("can_plan_cleaning_side", { p_side: "foh" });
+  });
+
+  it("refuses a coordinator of the other side, and a side that is not one, before any write", async () => {
+    const { from } = useClient({ planSides: ["foh"] });
+    expect(await saveSlotCaps({ side: "boh", caps: ALL_CAPS })).toEqual(DENIED);
+    const bad = await saveSlotCaps({ side: "kitchen" as never, caps: ALL_CAPS });
+    expect(bad.ok).toBe(false);
+    expect(from).not.toHaveBeenCalled();
   });
 
   it("sends a repeated slot once, last value winning", async () => {
     const { builders } = useClient({ canPlan: true });
     await saveSlotCaps({
+      side: "boh",
       caps: [
         { weekday: 1, half: "am", maxVariables: 1 },
         { weekday: 1, half: "am", maxVariables: 5 },
       ],
     });
     const [rows] = builders.cleaning_slot_caps!.upsert!.mock.calls[0]!;
-    expect(rows).toEqual([{ weekday: 1, half: "am", max_variables: 5 }]);
+    expect(rows).toEqual([{ side: "boh", weekday: 1, half: "am", max_variables: 5 }]);
   });
 
   it("rejects a cap above 20 or below 0 before writing", async () => {
     const { from } = useClient({ canPlan: true });
-    const high = await saveSlotCaps({ caps: [{ weekday: 1, half: "am", maxVariables: 21 }] });
-    const low = await saveSlotCaps({ caps: [{ weekday: 1, half: "am", maxVariables: -1 }] });
+    const high = await saveSlotCaps({ side: "boh", caps: [{ weekday: 1, half: "am", maxVariables: 21 }] });
+    const low = await saveSlotCaps({ side: "boh", caps: [{ weekday: 1, half: "am", maxVariables: -1 }] });
     expect(high.ok).toBe(false);
     expect(low.ok).toBe(false);
     expect(from).not.toHaveBeenCalled();
@@ -142,14 +169,14 @@ describe("saveSlotCaps", () => {
 
   it("rejects Sunday, which has no slot", async () => {
     const { from } = useClient({ canPlan: true });
-    const result = await saveSlotCaps({ caps: [{ weekday: 7, half: "am", maxVariables: 2 }] });
+    const result = await saveSlotCaps({ side: "boh", caps: [{ weekday: 7, half: "am", maxVariables: 2 }] });
     expect(result.ok).toBe(false);
     expect(from).not.toHaveBeenCalled();
   });
 
   it("returns the database error instead of throwing", async () => {
     useClient({ canPlan: true, tables: { cleaning_slot_caps: { error: { message: "boom" } } } });
-    expect(await saveSlotCaps({ caps: ALL_CAPS })).toEqual({ ok: false, error: "boom" });
+    expect(await saveSlotCaps({ side: "boh", caps: ALL_CAPS })).toEqual({ ok: false, error: "boom" });
     expect(mockRevalidate).not.toHaveBeenCalled();
   });
 });
@@ -163,7 +190,29 @@ describe("setZoneActive", () => {
     expect(await setZoneActive({ id: ZONE_ID, active: false })).toEqual({ ok: true, data: undefined });
     expect(builders.cleaning_zones!.update!).toHaveBeenCalledWith({ active: false });
     expect(builders.cleaning_zones!.eq!).toHaveBeenCalledWith("id", ZONE_ID);
-    expect(mockRevalidate).toHaveBeenCalledWith("/cleaning/week");
+    expect(mockRevalidate).toHaveBeenCalledWith("/cleaning/boh/week");
+    expect(mockRevalidate).toHaveBeenCalledWith("/cleaning/foh/week");
+  });
+
+  it("reads the zone's side from the database: a front coordinator cannot switch a back zone", async () => {
+    const { builders, client } = useClient({
+      planSides: ["foh"],
+      tables: { cleaning_zones: { data: { side: "boh" }, error: null } },
+    });
+    expect(await setZoneActive({ id: ZONE_ID, active: false })).toEqual(DENIED);
+    // The only thing done to the zone table was the read of its side.
+    expect(builders.cleaning_zones!.update!).not.toHaveBeenCalled();
+    expect(builders.cleaning_assignments).toBeUndefined();
+    expect(client.rpc).toHaveBeenCalledWith("can_plan_cleaning_side", { p_side: "boh" });
+  });
+
+  it("lets a front coordinator switch a front zone", async () => {
+    const { builders } = useClient({
+      planSides: ["foh"],
+      tables: { cleaning_zones: { data: { side: "foh" }, error: null } },
+    });
+    expect((await setZoneActive({ id: ZONE_ID, active: true })).ok).toBe(true);
+    expect(builders.cleaning_zones!.update!).toHaveBeenCalledWith({ active: true });
   });
 
   it("takes a hidden zone's open cleans from tomorrow on off the board", async () => {
@@ -209,11 +258,25 @@ describe("addCoordinator", () => {
     roles: { data: { rank: 6 }, error: null },
   };
 
-  it("tags an active leader and inserts nothing but the user id", async () => {
+  it("tags an active leader for the named side and inserts nothing but the user id and side", async () => {
     const { builders } = useClient({ canPlan: true, tables: { ...leader, cleaning_coordinators: { error: null } } });
-    expect(await addCoordinator({ userId: USER_ID })).toEqual({ ok: true, data: undefined });
-    expect(builders.cleaning_coordinators!.insert!).toHaveBeenCalledWith({ user_id: USER_ID });
-    expect(mockRevalidate).toHaveBeenCalledWith("/cleaning/settings");
+    expect(await addCoordinator({ userId: USER_ID, side: "boh" })).toEqual({ ok: true, data: undefined });
+    expect(builders.cleaning_coordinators!.insert!).toHaveBeenCalledWith({ user_id: USER_ID, side: "boh" });
+    expect(mockRevalidate).toHaveBeenCalledWith("/cleaning/boh/settings");
+    expect(mockRevalidate).toHaveBeenCalledWith("/cleaning/foh/settings");
+  });
+
+  it("tags the front without touching the back", async () => {
+    const { builders } = useClient({ canPlan: true, tables: { ...leader, cleaning_coordinators: { error: null } } });
+    await addCoordinator({ userId: USER_ID, side: "foh" });
+    expect(builders.cleaning_coordinators!.insert!).toHaveBeenCalledWith({ user_id: USER_ID, side: "foh" });
+  });
+
+  it("needs a real side", async () => {
+    const { from } = useClient({ canPlan: true });
+    expect((await addCoordinator({ userId: USER_ID, side: "kitchen" as never })).ok).toBe(false);
+    expect((await addCoordinator({ userId: USER_ID } as never)).ok).toBe(false);
+    expect(from).not.toHaveBeenCalled();
   });
 
   it("treats an existing tag as success", async () => {
@@ -221,12 +284,12 @@ describe("addCoordinator", () => {
       canPlan: true,
       tables: { ...leader, cleaning_coordinators: { error: { message: "duplicate key", code: "23505" } } },
     });
-    expect(await addCoordinator({ userId: USER_ID })).toEqual({ ok: true, data: undefined });
+    expect(await addCoordinator({ userId: USER_ID, side: "boh" })).toEqual({ ok: true, data: undefined });
   });
 
   it("surfaces any other insert error", async () => {
     useClient({ canPlan: true, tables: { ...leader, cleaning_coordinators: { error: { message: "nope", code: "42501" } } } });
-    expect(await addCoordinator({ userId: USER_ID })).toEqual({ ok: false, error: "nope" });
+    expect(await addCoordinator({ userId: USER_ID, side: "boh" })).toEqual({ ok: false, error: "nope" });
   });
 
   it("refuses a team member, so a hand-built request cannot tag one", async () => {
@@ -234,7 +297,7 @@ describe("addCoordinator", () => {
       canPlan: true,
       tables: { profiles: leader.profiles, roles: { data: { rank: 10 }, error: null } },
     });
-    const result = await addCoordinator({ userId: USER_ID });
+    const result = await addCoordinator({ userId: USER_ID, side: "boh" });
     expect(result.ok).toBe(false);
     expect(builders.cleaning_coordinators).toBeUndefined();
   });
@@ -244,37 +307,38 @@ describe("addCoordinator", () => {
       canPlan: true,
       tables: { profiles: { data: { active: false, role_id: "role-1" }, error: null }, roles: leader.roles },
     });
-    expect((await addCoordinator({ userId: USER_ID })).ok).toBe(false);
+    expect((await addCoordinator({ userId: USER_ID, side: "boh" })).ok).toBe(false);
     expect(inactive.builders.cleaning_coordinators).toBeUndefined();
 
     const noRole = useClient({ canPlan: true, tables: { profiles: { data: { active: true, role_id: null }, error: null } } });
-    expect((await addCoordinator({ userId: USER_ID })).ok).toBe(false);
+    expect((await addCoordinator({ userId: USER_ID, side: "boh" })).ok).toBe(false);
     expect(noRole.builders.cleaning_coordinators).toBeUndefined();
   });
 
   it("reports a person who does not exist", async () => {
     useClient({ canPlan: true, tables: { profiles: { data: null, error: null } } });
-    expect(await addCoordinator({ userId: USER_ID })).toEqual({ ok: false, error: "That person was not found." });
+    expect(await addCoordinator({ userId: USER_ID, side: "boh" })).toEqual({ ok: false, error: "That person was not found." });
   });
 
   it("rejects a malformed id before any lookup", async () => {
     const { from } = useClient({ canPlan: true });
-    expect((await addCoordinator({ userId: "nope" })).ok).toBe(false);
+    expect((await addCoordinator({ userId: "nope", side: "boh" })).ok).toBe(false);
     expect(from).not.toHaveBeenCalled();
   });
 });
 
 describe("removeCoordinator", () => {
-  it("deletes by user id and refreshes", async () => {
+  it("deletes exactly the (user, side) tag and refreshes", async () => {
     const { builders } = useClient({ canPlan: true, tables: { cleaning_coordinators: { error: null } } });
-    expect(await removeCoordinator({ userId: USER_ID })).toEqual({ ok: true, data: undefined });
+    expect(await removeCoordinator({ userId: USER_ID, side: "foh" })).toEqual({ ok: true, data: undefined });
     expect(builders.cleaning_coordinators!.delete!).toHaveBeenCalled();
     expect(builders.cleaning_coordinators!.eq!).toHaveBeenCalledWith("user_id", USER_ID);
-    expect(mockRevalidate).toHaveBeenCalledWith("/cleaning/settings");
+    expect(builders.cleaning_coordinators!.eq!).toHaveBeenCalledWith("side", "foh");
+    expect(mockRevalidate).toHaveBeenCalledWith("/cleaning/foh/settings");
   });
 
   it("returns the database error instead of throwing", async () => {
     useClient({ canPlan: true, tables: { cleaning_coordinators: { error: { message: "denied" } } } });
-    expect(await removeCoordinator({ userId: USER_ID })).toEqual({ ok: false, error: "denied" });
+    expect(await removeCoordinator({ userId: USER_ID, side: "boh" })).toEqual({ ok: false, error: "denied" });
   });
 });

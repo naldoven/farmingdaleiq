@@ -10,6 +10,8 @@ import {
   loadStoreClock,
   loadZones,
 } from "@/app/(app)/cleaning/queries";
+import { resolveSide } from "@/app/(app)/cleaning/side-route";
+import { itemSideIndex, itemsOnSide, rowsForItemSide, zonesOnSide, type Side } from "@/app/(app)/cleaning/sides";
 import { leaderStats, monthLabel, mostOverdue, trendPoints, zoneStats, type TrendPoint } from "@/app/(app)/cleaning/stats";
 import {
   areaRows,
@@ -25,6 +27,7 @@ import {
   trendBars,
   unownedView,
 } from "@/app/(app)/cleaning/stats-view";
+import { SideHeader } from "@/components/cleaning/side-header";
 import { StatsAreas } from "@/components/cleaning/stats-areas";
 import { StatsLeaders } from "@/components/cleaning/stats-leaders";
 import { StatsMonthNav } from "@/components/cleaning/stats-month-nav";
@@ -38,11 +41,11 @@ import { createClient } from "@/lib/supabase/server";
 type Client = SupabaseClient<Database>;
 
 /**
- * /cleaning/stats (docs/CLEANING-PLAN.md "Decisions": Metrics). Leaders only:
- * the store trend, shift-leader on-time and misses for a month, completion by
- * area and the most overdue rotating cleans. Team members get only the store
- * trend, as a number on Home, through a function that returns counts and no
- * names.
+ * /cleaning/[side]/stats (docs/CLEANING-PLAN.md "Decisions": Metrics). Leaders
+ * only: the trend, shift-leader on-time and misses for a month, completion by
+ * area and the most overdue rotating cleans, ALL for this side only. Team
+ * members get only the whole-store trend, as a number on Home, through a
+ * function that returns counts and no names.
  *
  * The page needs cleaning.view_reports itself. The assignments table is
  * already limited to leaders and planners by RLS, but this key is the one the
@@ -61,9 +64,9 @@ function first(value: string | string[] | undefined): string | undefined {
  * The twelve-week trend. A failure shows a note inside its own card rather
  * than taking the leaders' numbers down with it.
  */
-async function loadTrend(supabase: Client): Promise<{ points: TrendPoint[]; failed: boolean }> {
+async function loadTrend(supabase: Client, side: Side): Promise<{ points: TrendPoint[]; failed: boolean }> {
   try {
-    const { data, error } = await supabase.rpc("cleaning_store_trend", { p_weeks: 12 });
+    const { data, error } = await supabase.rpc("cleaning_store_trend", { p_weeks: 12, p_side: side });
     if (error) throw new Error(error.message);
     return { points: trendPoints(data ?? []), failed: false };
   } catch (error) {
@@ -81,7 +84,14 @@ async function loadNames(supabase: Client, ids: string[]): Promise<Map<string, s
   return names;
 }
 
-export default async function CleaningStatsPage({ searchParams }: { searchParams: Promise<Params> }) {
+export default async function CleaningStatsPage({
+  params: routeParams,
+  searchParams,
+}: {
+  params: Promise<{ side: string }>;
+  searchParams: Promise<Params>;
+}) {
+  const side = await resolveSide(routeParams);
   await requirePermission("cleaning.view_reports");
 
   const supabase = await createClient();
@@ -91,8 +101,8 @@ export default async function CleaningStatsPage({ searchParams }: { searchParams
   // Null when nothing in the month has closed yet; no query is made for it.
   const range = scoredRange(month, clock.today);
 
-  const [trend, zones, items, lastDone, assignmentRows, setupOwners, laterCarries] = await Promise.all([
-    loadTrend(supabase),
+  const [trend, allZones, allItems, lastDone, monthRows, setupOwners, laterCarries] = await Promise.all([
+    loadTrend(supabase, side),
     loadZones(supabase),
     // Every status: a retired item can still own cleans from earlier in the month.
     loadItems(supabase, ["draft", "active", "retired"]),
@@ -101,6 +111,14 @@ export default async function CleaningStatsPage({ searchParams }: { searchParams
     range ? loadSetupOwners(supabase, range.from, range.to) : Promise.resolve(new Map<string, string>()),
     range ? loadCarriesAfter(supabase, range.to) : Promise.resolve([]),
   ]);
+
+  // Filter by side BEFORE any figure is worked out: leaders, areas and the
+  // overdue list all start from this side's rows, so none of them can mix in
+  // the other side. (The miss owner is still the Setup's shift leader for both
+  // sides; see docs/CLEANING-PLAN.md "Open: miss owner".)
+  const zones = zonesOnSide(allZones, side);
+  const items = itemsOnSide(allItems, allZones, side);
+  const assignmentRows = rowsForItemSide(monthRows, itemSideIndex(allItems, allZones), side);
 
   const rows = toStatRows(assignmentRows);
   const names = await loadNames(supabase, leaderIds(rows, setupOwners));
@@ -129,6 +147,7 @@ export default async function CleaningStatsPage({ searchParams }: { searchParams
       clock.today,
       10,
     ),
+    side,
   );
 
   const unownedRow = unownedView(unowned);
@@ -137,6 +156,7 @@ export default async function CleaningStatsPage({ searchParams }: { searchParams
 
   return (
     <div className="mx-auto flex w-full max-w-2xl flex-col gap-4">
+      <SideHeader side={side} sub="stats" />
       <div className="flex flex-col gap-1">
         <h1 className="text-[30px] font-bold leading-tight text-ink">Cleaning stats</h1>
         <p className="text-[15px] text-muted-ink">Leaders only. A clean is on time when it is done on or before its day.</p>
@@ -146,7 +166,7 @@ export default async function CleaningStatsPage({ searchParams }: { searchParams
 
       <div className="flex flex-col gap-2">
         <h2 className="text-[19px] font-semibold text-ink">{monthLabel(month)}</h2>
-        <StatsMonthNav chips={monthChips(clock.today, month)} />
+        <StatsMonthNav chips={monthChips(clock.today, month, side)} />
         {note ? <p className="text-[13px] text-muted-ink">{note}</p> : null}
       </div>
 

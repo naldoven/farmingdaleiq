@@ -8,8 +8,11 @@ import {
   visibleAssignments,
   type SourceInfo,
 } from "@/app/(app)/cleaning/today-view";
+import { resolveSide } from "@/app/(app)/cleaning/side-route";
+import { itemSideIndex, rowsForItemSide } from "@/app/(app)/cleaning/sides";
 import {
   canPlanCleaning,
+  canPlanCleaningSide,
   loadItemImageSources,
   loadItems,
   loadStoreClock,
@@ -21,6 +24,7 @@ import {
 import { addDays, boardWeekStart } from "@/app/(app)/cleaning/week-logic";
 import { BuildWeekButton } from "@/components/cleaning/today-build-button";
 import { TodaySection } from "@/components/cleaning/today-card";
+import { SideHeader } from "@/components/cleaning/side-header";
 import { TodayLater } from "@/components/cleaning/today-later";
 import { PermissionError, hasPermission } from "@/lib/auth/permissions";
 import type { Database } from "@/lib/db/types";
@@ -29,13 +33,15 @@ import { createClient } from "@/lib/supabase/server";
 type Client = SupabaseClient<Database>;
 
 /**
- * /cleaning, the Today screen (docs/CLEANING-PLAN.md "Screens"): this shift's
- * AM and PM lists, carry-over and redo tags, and tap-to-photo-complete. On a
- * Sunday the store is closed, so it previews Monday read only.
+ * /cleaning/[side], the Today screen (docs/CLEANING-PLAN.md "Screens"): this
+ * shift's AM and PM lists for ONE side of the house, carry-over and redo tags,
+ * and tap-to-photo-complete. On a Sunday the store is closed, so it previews
+ * Monday read only.
  *
- * Readers hold cleaning.complete or plan rights (the coordinator tag counts),
- * the same test the completion route and the table RLS apply, so a plain
- * requirePermission would lock out a coordinator who lacks the key.
+ * Readers hold cleaning.complete or plan rights on at least one side (the
+ * coordinator tag counts), the same test the completion route and the table
+ * RLS apply, so a plain requirePermission would lock out a coordinator who
+ * lacks the key. Planner controls show only when the reader plans THIS side.
  *
  * "Today" is the store-local date, never the server clock (loadStoreClock).
  */
@@ -77,13 +83,15 @@ async function loadNames(supabase: Client, ids: string[]): Promise<Map<string, s
   return names;
 }
 
-export default async function CleaningTodayPage() {
+export default async function CleaningTodayPage({ params }: { params: Promise<{ side: string }> }) {
+  const side = await resolveSide(params);
   const supabase = await createClient();
-  const [canComplete, canPlan] = await Promise.all([
+  const [canComplete, canPlanAny, canPlan] = await Promise.all([
     hasPermission("cleaning.complete"),
     canPlanCleaning(supabase),
+    canPlanCleaningSide(supabase, side),
   ]);
-  if (!canComplete && !canPlan) {
+  if (!canComplete && !canPlanAny) {
     // Same outcome as requirePermission: the (app) error boundary renders the
     // friendly "couldn't open this page" screen.
     throw new PermissionError("cleaning.complete");
@@ -91,7 +99,7 @@ export default async function CleaningTodayPage() {
 
   const { today } = await loadStoreClock(supabase);
   const weekStart = boardWeekStart(today);
-  const [week, assignments, stillOpen, zones, items] = await Promise.all([
+  const [week, weekAssignments, openRows, zones, items] = await Promise.all([
     loadWeek(supabase, weekStart),
     loadWeekAssignments(supabase, weekStart),
     loadStillOpen(supabase, today),
@@ -99,6 +107,13 @@ export default async function CleaningTodayPage() {
     // Retired items too: a clean already on the board keeps its name.
     loadItems(supabase, ["draft", "active", "retired"]),
   ]);
+
+  // This side only, decided by each clean's item and that item's area. A
+  // clean whose item cannot be resolved shows on back of house, so it never
+  // vanishes from both sides.
+  const itemSide = itemSideIndex(items, zones);
+  const assignments = rowsForItemSide(weekAssignments, itemSide, side);
+  const stillOpen = rowsForItemSide(openRows, itemSide, side);
 
   const shown = visibleAssignments(today, assignments);
   const completerIds = [...new Set(shown.map((row) => row.completed_by).filter((id): id is string => Boolean(id)))];
@@ -142,6 +157,7 @@ export default async function CleaningTodayPage() {
 
   return (
     <div className="mx-auto flex w-full max-w-2xl flex-col gap-5">
+      <SideHeader side={side} />
       <div className="flex flex-col gap-1">
         <h1 className="text-[30px] font-bold leading-tight text-ink">{view.dateLabel}</h1>
         {summary ? <p className="text-[15px] text-muted-ink">{summary}</p> : null}
@@ -150,7 +166,8 @@ export default async function CleaningTodayPage() {
       {!built ? (
         <div className="flex flex-col gap-3 rounded-2xl border border-line bg-card p-4 shadow-card">
           <p className="text-[15px] text-ink">
-            {view.closed ? "Next week" : "This week"} has not been built yet. The plan appears here once it is.
+            {view.closed ? "Next week" : "This week"} has not been built yet. The plan appears here once it is. One
+            build places both front and back of house.
           </p>
           {canPlan ? (
             <BuildWeekButton weekStart={weekStart} label={view.closed ? "Build next week" : "Build this week"} />

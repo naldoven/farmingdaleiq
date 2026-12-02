@@ -3,7 +3,7 @@ import { addDays, isoWeekday, type SlotHalf } from "@/app/(app)/cleaning/week-lo
 import { formatStoreTime } from "@/lib/time";
 
 /**
- * Pure shaping for the Today screen (docs/CLEANING-PLAN.md "Screens": `/cleaning`).
+ * Pure shaping for the Today screen (docs/CLEANING-PLAN.md "Screens": `/cleaning/[side]`).
  * Takes the week's rows plus the lookups the page already loaded and returns
  * what the screen draws, so grouping, sorting and wording are tested without
  * Supabase or React. Dates are store-local "YYYY-MM-DD" strings; weekday math

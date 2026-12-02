@@ -10,6 +10,8 @@ import {
   moveCleanSchema,
   rejectCleanSchema,
   skipCleanSchema,
+  coordinatorSchema,
+  sideSchema,
   slotCapsSchema,
   walkthroughSaveSchema,
   weekStartSchema,
@@ -182,9 +184,22 @@ describe("board schemas", () => {
   });
 
   it("bounds slot caps to 0..20", () => {
-    expect(slotCapsSchema.safeParse({ caps: [{ weekday: 1, half: "am", maxVariables: 0 }] }).success).toBe(true);
-    expect(slotCapsSchema.safeParse({ caps: [{ weekday: 7, half: "am", maxVariables: 2 }] }).success).toBe(false);
-    expect(slotCapsSchema.safeParse({ caps: [{ weekday: 1, half: "pm", maxVariables: 21 }] }).success).toBe(false);
+    const caps = (c: object) => ({ side: "boh", caps: [c] });
+    expect(slotCapsSchema.safeParse(caps({ weekday: 1, half: "am", maxVariables: 0 })).success).toBe(true);
+    expect(slotCapsSchema.safeParse(caps({ weekday: 7, half: "am", maxVariables: 2 })).success).toBe(false);
+    expect(slotCapsSchema.safeParse(caps({ weekday: 1, half: "pm", maxVariables: 21 })).success).toBe(false);
+  });
+
+  it("needs a real side on a cap save and on a coordinator tag", () => {
+    const cap = { weekday: 1, half: "am", maxVariables: 2 };
+    expect(slotCapsSchema.safeParse({ side: "foh", caps: [cap] }).success).toBe(true);
+    expect(slotCapsSchema.safeParse({ caps: [cap] }).success).toBe(false);
+    expect(slotCapsSchema.safeParse({ side: "kitchen", caps: [cap] }).success).toBe(false);
+    expect(sideSchema.safeParse("boh").success).toBe(true);
+    expect(sideSchema.safeParse(null).success).toBe(false);
+    const userId = "11111111-1111-4111-8111-111111111111";
+    expect(coordinatorSchema.safeParse({ userId, side: "foh" }).success).toBe(true);
+    expect(coordinatorSchema.safeParse({ userId }).success).toBe(false);
   });
 });
 

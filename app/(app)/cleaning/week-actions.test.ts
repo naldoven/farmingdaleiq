@@ -14,7 +14,20 @@ vi.mock("@/lib/auth/permissions", () => ({
   PermissionError: class PermissionError extends Error {},
 }));
 
-const state = vi.hoisted(() => ({ planner: true, today: "2026-10-28" }));
+const state = vi.hoisted(() => ({
+  planner: true,
+  today: "2026-10-28",
+  /** The side the database says the clean or item is on; null means the row was not found. */
+  rowSide: "boh" as string | null,
+  /** Sides the caller plans (a coordinator tagged for one side lists just that one). */
+  plannerSides: ["boh", "foh"] as string[],
+  lookups: [] as string[],
+}));
+
+const mocks = vi.hoisted(() => ({
+  buildCleaningWeek: vi.fn(),
+  serviceClient: { name: "service-role-client" },
+}));
 
 vi.mock("@/app/(app)/cleaning/queries", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/app/(app)/cleaning/queries")>();
@@ -25,8 +38,29 @@ vi.mock("@/app/(app)/cleaning/queries", async (importOriginal) => {
       if (!state.planner) throw new (PermissionError as unknown as new (key: string) => Error)("cleaning.plan");
     },
     loadStoreClock: async () => ({ today: state.today, timeOfDay: "09:00:00", timeZone: "America/New_York" }),
+    // The side lookups are tested in queries.test.ts; here they answer from
+    // `state` so each case can say which side the row is on and who plans what.
+    requirePlannerForAssignment: async (_client: unknown, id: string) => {
+      state.lookups.push(`assignment:${id}`);
+      return sideCheck();
+    },
+    requirePlannerForItem: async (_client: unknown, id: string) => {
+      state.lookups.push(`item:${id}`);
+      return sideCheck();
+    },
   };
 });
+
+async function sideCheck() {
+  if (state.rowSide === null) return null;
+  if (!state.plannerSides.includes(state.rowSide)) {
+    const { PermissionError } = await import("@/lib/auth/permissions");
+    throw new (PermissionError as unknown as new (key: string) => Error)("cleaning.plan");
+  }
+  return state.rowSide;
+}
+
+vi.mock("@/app/(app)/cleaning/week-build", () => ({ buildCleaningWeek: mocks.buildCleaningWeek }));
 
 type Op = "select" | "insert" | "update" | "delete" | "upsert";
 interface Response {
@@ -42,7 +76,10 @@ interface Call {
 }
 
 let client: ReturnType<typeof makeClient>;
-vi.mock("@/lib/supabase/server", () => ({ createClient: async () => client }));
+vi.mock("@/lib/supabase/server", () => ({
+  createClient: async () => client,
+  createServiceRoleClient: () => mocks.serviceClient,
+}));
 
 /** Queue per "table.op"; an unqueued call returns no data and no error. */
 function makeClient(queues: Record<string, Response[]> = {}) {
@@ -90,13 +127,17 @@ const ID = "11111111-1111-4111-8111-111111111111";
 const ITEM = "22222222-2222-4222-8222-222222222222";
 const OK = { ok: true, data: undefined };
 
-import { addClean, moveClean, removeClean, skipClean, unskipClean } from "@/app/(app)/cleaning/week-actions";
+import { addClean, buildWeekNow, moveClean, removeClean, skipClean, unskipClean } from "@/app/(app)/cleaning/week-actions";
 
 const callsOf = (table: string, op: Op) => client.calls.filter((c) => c.table === table && c.op === op);
 
 beforeEach(() => {
   state.planner = true;
   state.today = "2026-10-28"; // a Wednesday
+  state.rowSide = "boh";
+  state.plannerSides = ["boh", "foh"];
+  state.lookups = [];
+  mocks.buildCleaningWeek.mockReset();
   client = makeClient();
 });
 
@@ -112,6 +153,72 @@ describe("every action runs the planner guard before touching the database", () 
     ]);
     for (const result of results) expect(result).toEqual({ ok: false, error: "You don't have permission to do this." });
     expect(client.calls).toEqual([]);
+  });
+});
+
+describe("planner actions are checked against the side of the row, read from the database", () => {
+  const calls = () => [
+    () => moveClean({ id: ID, date: "2026-10-30", half: "am" }),
+    () => skipClean({ id: ID, reason: "Busy" }),
+    () => unskipClean({ id: ID }),
+    () => removeClean({ id: ID }),
+    () => addClean({ itemId: ITEM, date: "2026-10-30", half: "am" }),
+  ];
+
+  it("refuses a coordinator of the other side before any write, whatever id she sends", async () => {
+    state.rowSide = "boh";
+    state.plannerSides = ["foh"];
+    for (const call of calls()) expect(await call()).toEqual({ ok: false, error: "You don't have permission to do this." });
+    expect(client.calls).toEqual([]);
+    // Every one of them asked the database which side the row is on.
+    expect(state.lookups).toEqual([`assignment:${ID}`, `assignment:${ID}`, `assignment:${ID}`, `assignment:${ID}`, `item:${ITEM}`]);
+  });
+
+  it("lets a coordinator work on her own side", async () => {
+    state.rowSide = "foh";
+    state.plannerSides = ["foh"];
+    client = makeClient({
+      "cleaning_assignments.select": [{ data: { week_start: "2026-10-26", status: "planned", date: "2026-10-29" } }],
+      "cleaning_assignments.update": [{ data: [{ id: ID }] }],
+    });
+    expect(await moveClean({ id: ID, date: "2026-10-30", half: "am" })).toEqual(OK);
+  });
+
+  it("reports a clean that is gone instead of writing, except where gone is the wanted end state", async () => {
+    state.rowSide = null;
+    expect((await moveClean({ id: ID, date: "2026-10-30", half: "am" })).ok).toBe(false);
+    expect((await skipClean({ id: ID, reason: "Busy" })).ok).toBe(false);
+    expect((await unskipClean({ id: ID })).ok).toBe(false);
+    expect((await addClean({ itemId: ITEM, date: "2026-10-30", half: "am" })).ok).toBe(false);
+    // A second tap on Remove finds it already gone, which is what the planner wanted.
+    expect(await removeClean({ id: ID })).toEqual(OK);
+    expect(client.calls).toEqual([]);
+  });
+});
+
+describe("buildWeekNow", () => {
+  it("builds with the service-role client once the planner check passes, so a one-side coordinator's build is not refused on the other side", async () => {
+    mocks.buildCleaningWeek.mockResolvedValue({ status: "built", placed: 4, tray: 0 });
+    const result = await buildWeekNow({ weekStart: "2026-11-02" });
+    expect(result).toEqual({ ok: true, data: { status: "built", placed: 4, tray: 0 } });
+    const [usedClient, input] = mocks.buildCleaningWeek.mock.calls[0]!;
+    expect(usedClient).toBe(mocks.serviceClient);
+    expect(input).toMatchObject({ weekStart: "2026-11-02", today: "2026-10-28" });
+  });
+
+  it("never reaches the service-role client for a caller who plans no side", async () => {
+    state.planner = false;
+    expect(await buildWeekNow({ weekStart: "2026-11-02" })).toEqual({
+      ok: false,
+      error: "You don't have permission to do this.",
+    });
+    expect(mocks.buildCleaningWeek).not.toHaveBeenCalled();
+  });
+
+  it("refuses a week that does not start on Monday before building", async () => {
+    const result = await buildWeekNow({ weekStart: "2026-11-03" });
+    expect(result.ok).toBe(false);
+    expect(mocks.buildCleaningWeek).not.toHaveBeenCalled();
   });
 });
 

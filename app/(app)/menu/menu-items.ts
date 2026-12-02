@@ -7,6 +7,7 @@ import {
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
+import { SIDE_LABEL, cleaningPath, type Side } from "@/app/(app)/cleaning/sides";
 import type { ActionPillTone, ListRowTone } from "@/components/mobile";
 import type { PermissionKey } from "@/lib/auth/permissions";
 import { APP_FEATURES } from "@/lib/features";
@@ -26,13 +27,14 @@ export interface MenuActionItem {
 /**
  * The View list is grouped into these sections so the Menu tab is a short
  * index of collapsible headings instead of one long scroll. Order here is
- * the order they render in. Cleaning has its own heading and the vendor and
- * equipment screens sit under Maintenance, since that is how the store
- * thinks of them (Naldo, 2026-10-26).
+ * the order they render in. Cleaning has one heading per side of the house
+ * (Naldo, 2026-12-02) and the vendor and equipment screens sit under
+ * Maintenance, since that is how the store thinks of them (Naldo, 2026-10-26).
  */
 export const MENU_SECTIONS = [
   "Daily Ops",
-  "Cleaning",
+  "Cleaning: Back of house",
+  "Cleaning: Front of house",
   "Guest Recovery",
   "People & Training",
   "Recognition",
@@ -150,6 +152,27 @@ export const ASSIGN_ACTIONS: MenuActionItem[] = [
   },
 ];
 
+/** One side's six Cleaning rows. Same screens and order as the sidebar group (cleaningNavGroup). */
+function cleaningViewItems(side: Side): MenuViewItem[] {
+  const section: MenuSection = `Cleaning: ${SIDE_LABEL[side]}`;
+  const row = (sub: string, key: string, label: string): MenuViewItem => ({
+    key: `cleaning-${side}-${key}`,
+    label,
+    href: cleaningPath(side, sub),
+    icon: "cleaning",
+    iconTone: "neutral",
+    section,
+  });
+  return [
+    row("", "today", "Today"),
+    row("week", "week", "Week board"),
+    row("finds", "finds", "Found and fixed"),
+    row("items", "items", "Master list"),
+    row("walkthrough", "walkthrough", "Walkthrough"),
+    row("stats", "stats", "Stats"),
+  ];
+}
+
 /**
  * The "View" list: every module in the app, in the order they appear in the
  * real KitchenIQ Menu screen. Mirrors NAV_GROUPS (lib/nav/page-map.ts) so the
@@ -168,12 +191,8 @@ export const VIEW_ITEMS: MenuViewItem[] = [
   { key: "ratings", label: "Ratings", href: "/ratings", icon: "ratings", iconTone: "neutral", section: "People & Training" },
   { key: "training", label: "Training", href: "/training", icon: "training", iconTone: "neutral", section: "People & Training" },
   { key: "waste", label: "Waste", href: "/waste", icon: "waste", iconTone: "neutral", section: "Daily Ops" },
-  { key: "cleaning-today", label: "Today", href: "/cleaning", icon: "cleaning", iconTone: "neutral", section: "Cleaning" },
-  { key: "cleaning-week", label: "Week board", href: "/cleaning/week", icon: "cleaning", iconTone: "neutral", section: "Cleaning" },
-  { key: "cleaning-finds", label: "Found and fixed", href: "/cleaning/finds", icon: "cleaning", iconTone: "neutral", section: "Cleaning" },
-  { key: "cleaning", label: "Master list", href: "/cleaning/items", icon: "cleaning", iconTone: "neutral", section: "Cleaning" },
-  { key: "cleaning-walkthrough", label: "Walkthrough", href: "/cleaning/walkthrough", icon: "cleaning", iconTone: "neutral", section: "Cleaning" },
-  { key: "cleaning-stats", label: "Stats", href: "/cleaning/stats", icon: "cleaning", iconTone: "neutral", section: "Cleaning" },
+  ...cleaningViewItems("boh"),
+  ...cleaningViewItems("foh"),
   { key: "accountability", label: "Accountability", href: "/accountability", icon: "accountability", iconTone: "danger", section: "People & Training" },
   { key: "rewards", label: "Rewards", href: "/rewards", icon: "rewards", iconTone: "neutral", section: "Recognition" },
   { key: "tokens", label: "Tokens", href: "/tokens", icon: "tokens", iconTone: "warning", section: "Recognition" },

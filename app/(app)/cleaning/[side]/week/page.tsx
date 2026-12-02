@@ -14,6 +14,7 @@ import {
 } from "@/app/(app)/cleaning/board-view";
 import {
   canPlanCleaning,
+  canPlanCleaningSide,
   loadItemImageSources,
   loadItems,
   loadLastDone,
@@ -26,9 +27,13 @@ import {
   signPhotoUrls,
 } from "@/app/(app)/cleaning/queries";
 import { buildItemImages, imagePaths } from "@/app/(app)/cleaning/items/view";
+import { resolveSide } from "@/app/(app)/cleaning/side-route";
+import { cleaningPath, itemSideIndex, itemsOnSide, rowsForItemSide, zonesOnSide } from "@/app/(app)/cleaning/sides";
 import { weekStartSchema } from "@/app/(app)/cleaning/validation";
 import { loadPlanItems } from "@/app/(app)/cleaning/week-build";
-import { addDays, boardWeekStart, dueNotPlaced, projectLastDone } from "@/app/(app)/cleaning/week-logic";
+import { addDays, boardWeekStart, projectLastDone } from "@/app/(app)/cleaning/week-logic";
+import { dueNotPlacedForSide } from "@/app/(app)/cleaning/week-sides";
+import { SideHeader } from "@/components/cleaning/side-header";
 import { WeekBoard } from "@/components/cleaning/week-board";
 import { WeekBuildButton } from "@/components/cleaning/week-build-button";
 import { WeekNav } from "@/components/cleaning/week-nav";
@@ -37,12 +42,14 @@ import { PermissionError, hasPermission } from "@/lib/auth/permissions";
 import { createClient } from "@/lib/supabase/server";
 
 /**
- * /cleaning/week (docs/CLEANING-PLAN.md "Screens" and "How a week runs"):
- * one day at a time, AM and PM sections, constants on top. Planners move,
- * skip, remove and pull items in; leaders read the same board.
+ * /cleaning/[side]/week (docs/CLEANING-PLAN.md "Screens" and "How a week
+ * runs"): one day at a time, AM and PM sections, constants on top, for one
+ * side of the house. Planners of THIS side move, skip, remove and pull items
+ * in; leaders read the same board.
  *
- * Readers hold cleaning.complete or plan rights (the coordinator tag counts),
- * the same test the other cleaning pages and the table RLS apply.
+ * Readers hold cleaning.complete or plan rights on at least one side (the
+ * coordinator tag counts), the same test the other cleaning pages and the
+ * table RLS apply.
  */
 export const metadata = { title: "Cleaning week" };
 
@@ -52,10 +59,21 @@ function first(value: string | string[] | undefined): string | undefined {
   return Array.isArray(value) ? value[0] : value;
 }
 
-export default async function CleaningWeekPage({ searchParams }: { searchParams: Promise<Params> }) {
+export default async function CleaningWeekPage({
+  params: routeParams,
+  searchParams,
+}: {
+  params: Promise<{ side: string }>;
+  searchParams: Promise<Params>;
+}) {
+  const side = await resolveSide(routeParams);
   const supabase = await createClient();
-  const [canComplete, canPlan] = await Promise.all([hasPermission("cleaning.complete"), canPlanCleaning(supabase)]);
-  if (!canComplete && !canPlan) throw new PermissionError("cleaning.complete");
+  const [canComplete, canPlanAny, canPlan] = await Promise.all([
+    hasPermission("cleaning.complete"),
+    canPlanCleaning(supabase),
+    canPlanCleaningSide(supabase, side),
+  ]);
+  if (!canComplete && !canPlanAny) throw new PermissionError("cleaning.complete");
 
   const params = await searchParams;
   const clock = await loadStoreClock(supabase);
@@ -66,7 +84,7 @@ export default async function CleaningWeekPage({ searchParams }: { searchParams:
   const weekStart = parsedWeek.success ? parsedWeek.data.weekStart : thisWeek;
   const initialWeekday = openingWeekday(weekStart, clock.today, parseDayParam(first(params.day)));
 
-  const [week, assignmentRows, zones, items, caps, planItems, lastDone, plannedBefore] = await Promise.all([
+  const [week, weekRows, allZones, allItems, allCaps, allPlanItems, lastDone, plannedBefore] = await Promise.all([
     loadWeek(supabase, weekStart),
     loadWeekAssignments(supabase, weekStart),
     loadZones(supabase),
@@ -78,8 +96,20 @@ export default async function CleaningWeekPage({ searchParams }: { searchParams:
     loadPlannedBefore(supabase, weekStart),
   ]);
 
+  // Everything below this line is this side only. The week row and its build
+  // are shared: one build places both sides.
+  const itemSide = itemSideIndex(allItems, allZones);
+  const zones = zonesOnSide(allZones, side);
+  const items = itemsOnSide(allItems, allZones, side);
+  const assignmentRows = rowsForItemSide(weekRows, itemSide, side);
+  const planItems = allPlanItems.filter((item) => item.side === side);
+  const caps = allCaps[side];
+
   const built = Boolean(week?.built_at);
-  const notBuilt = !built && assignmentRows.length === 0;
+  const notBuilt = !built && weekRows.length === 0;
+  // Only a planner of THIS side is offered the build, though it places both:
+  // the button's server action is open to any planner and builds with the
+  // service role (week-actions buildWeekNow).
   const canBuild = canPlan && addDays(weekStart, 5) >= clock.today;
 
   const assignments = toBoardAssignments(assignmentRows);
@@ -103,9 +133,10 @@ export default async function CleaningWeekPage({ searchParams }: { searchParams:
   // still open earlier in the week count as coming, the same rule the build
   // uses, so next week's tray does not list what this week will still do.
   const trayIds = built
-    ? dueNotPlaced({
+    ? dueNotPlacedForSide(side, {
         weekStart,
-        items: planItems,
+        items: allPlanItems,
+        itemSide,
         lastDone: projectLastDone(lastDone, plannedBefore),
         existing: toExistingAssignments(assignments, items),
       })
@@ -113,23 +144,24 @@ export default async function CleaningWeekPage({ searchParams }: { searchParams:
 
   return (
     <div className="mx-auto flex w-full max-w-2xl flex-col gap-4">
+      <SideHeader side={side} sub="week" />
       <div className="flex flex-col gap-1">
         <h1 className="text-[30px] font-bold leading-tight text-ink">Cleaning week</h1>
         <p className="text-[15px] text-muted-ink">{weekRangeLabel(weekStart)}</p>
       </div>
 
-      <WeekNav thisWeek={thisWeek} nextWeek={nextWeek} current={weekStart} />
+      <WeekNav thisWeek={thisWeek} nextWeek={nextWeek} current={weekStart} side={side} />
 
       {canPlan ? (
         <div className="flex gap-2">
           <Button asChild variant="outline" className="h-11 flex-1 rounded-lg text-[15px]">
-            <Link href={`/cleaning/week/print?week=${weekStart}&side=boh`}>
+            <Link href={cleaningPath(side, `week/print?week=${weekStart}`)}>
               <Printer className="size-4" aria-hidden="true" />
               Print
             </Link>
           </Button>
           <Button asChild variant="outline" className="h-11 flex-1 rounded-lg text-[15px]">
-            <Link href="/cleaning/settings">
+            <Link href={cleaningPath(side, "settings")}>
               <Settings className="size-4" aria-hidden="true" />
               Settings
             </Link>

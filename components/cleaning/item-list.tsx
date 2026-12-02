@@ -5,6 +5,7 @@ import Link from "next/link";
 import { Camera, ChevronRight } from "lucide-react";
 
 import { groupByZone, type MarkupData } from "@/app/(app)/cleaning/logic";
+import { cleaningPath, type Side } from "@/app/(app)/cleaning/sides";
 import type { DueState } from "@/app/(app)/cleaning/week-logic";
 import { ItemActions } from "@/components/cleaning/item-actions";
 import { PhotoWithMarkup } from "@/components/cleaning/photo-with-markup";
@@ -63,10 +64,20 @@ function ZoneDot({ color }: { color: string }) {
   );
 }
 
-function Row({ row, canPlan, showAddPhoto }: { row: ItemListRow; canPlan: boolean; showAddPhoto: boolean }) {
+function Row({
+  row,
+  side,
+  canPlan,
+  showAddPhoto,
+}: {
+  row: ItemListRow;
+  side: Side;
+  canPlan: boolean;
+  showAddPhoto: boolean;
+}) {
   return (
     <li className="flex flex-col gap-3 px-4 py-3">
-      <Link href={`/cleaning/items/${row.id}`} className="flex items-start gap-3">
+      <Link href={cleaningPath(side, `items/${row.id}`)} className="flex items-start gap-3">
         <PhotoWithMarkup
           className="w-[72px] shrink-0"
           src={row.photoUrl}
@@ -103,7 +114,7 @@ function Row({ row, canPlan, showAddPhoto }: { row: ItemListRow; canPlan: boolea
       {showAddPhoto && row.needsPhoto ? (
         <Button asChild variant="outline" className="h-12 w-full rounded-lg text-[16px]">
           {/* The walkthrough camera opens already pointed at this item, so the photo lands on it. */}
-          <Link href={`/cleaning/walkthrough?item=${row.id}`} aria-label={`Add photo: ${row.name}`}>
+          <Link href={cleaningPath(side, `walkthrough?item=${row.id}`)} aria-label={`Add photo: ${row.name}`}>
             <Camera className="size-5" aria-hidden="true" />
             Add photo
           </Link>
@@ -118,6 +129,7 @@ function Section({
   count,
   zones,
   rows,
+  side,
   canPlan,
   showAddPhoto,
 }: {
@@ -125,6 +137,7 @@ function Section({
   count: number;
   zones: ItemListZone[];
   rows: ItemListRow[];
+  side: Side;
   canPlan: boolean;
   showAddPhoto: boolean;
 }) {
@@ -144,7 +157,7 @@ function Section({
           <SectionCard flush>
             <ul className="divide-y divide-line">
               {zoneRows.map((row) => (
-                <Row key={row.id} row={row} canPlan={canPlan} showAddPhoto={showAddPhoto} />
+                <Row key={row.id} row={row} side={side} canPlan={canPlan} showAddPhoto={showAddPhoto} />
               ))}
             </ul>
           </SectionCard>
@@ -163,10 +176,13 @@ function Section({
 export function ItemList({
   zones,
   rows,
+  side,
   canPlan,
 }: {
   zones: ItemListZone[];
   rows: ItemListRow[];
+  /** The side the list is on, so every row links within it. */
+  side: Side;
   canPlan: boolean;
 }) {
   const [zoneId, setZoneId] = useState<string | null>(null);
@@ -230,8 +246,8 @@ export function ItemList({
         </p>
       ) : null}
 
-      <Section title="Drafts to review" count={drafts.length} zones={zones} rows={drafts} canPlan={canPlan} showAddPhoto={false} />
-      <Section title="Active" count={active.length} zones={zones} rows={active} canPlan={canPlan} showAddPhoto={needsPhotoOnly} />
+      <Section title="Drafts to review" count={drafts.length} zones={zones} rows={drafts} side={side} canPlan={canPlan} showAddPhoto={false} />
+      <Section title="Active" count={active.length} zones={zones} rows={active} side={side} canPlan={canPlan} showAddPhoto={needsPhotoOnly} />
     </div>
   );
 }

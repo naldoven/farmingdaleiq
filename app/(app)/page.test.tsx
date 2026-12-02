@@ -4,6 +4,7 @@ import {
   countActiveDisciplinaryActions,
   summarizeActivity,
   summarizeCleaningToday,
+  summarizeCleaningTodayBySide,
   summarizeCompletion,
   summarizeStoreTrend,
   summarizeTaskScope,
@@ -141,6 +142,39 @@ describe("summarizeCleaningToday", () => {
 
   it("is empty on a day with no cleans", () => {
     expect(summarizeCleaningToday([])).toEqual({ am: { done: 0, total: 0 }, pm: { done: 0, total: 0 } });
+  });
+});
+
+describe("summarizeCleaningTodayBySide", () => {
+  const row = (side: string | null, half: string, status: string, rejected_at: string | null = null) => ({
+    half,
+    status,
+    rejected_at,
+    item: side === null ? null : { zone: { side } },
+  });
+
+  it("counts each side on its own, so a front clean never lands in the back's numbers", () => {
+    const summary = summarizeCleaningTodayBySide([
+      row("boh", "am", "done"),
+      row("boh", "am", "planned"),
+      row("foh", "am", "done"),
+      row("foh", "pm", "planned"),
+      row("foh", "pm", "skipped"),
+    ]);
+    expect(summary.boh).toEqual({ am: { done: 1, total: 2 }, pm: { done: 0, total: 0 } });
+    expect(summary.foh).toEqual({ am: { done: 1, total: 1 }, pm: { done: 0, total: 1 } });
+  });
+
+  it("leaves out a side with nothing planned today", () => {
+    const summary = summarizeCleaningTodayBySide([row("boh", "am", "planned"), row("foh", "pm", "skipped")]);
+    expect(Object.keys(summary)).toEqual(["boh"]);
+    expect(summarizeCleaningTodayBySide([])).toEqual({});
+  });
+
+  it("counts a clean whose item or area cannot be resolved for back of house", () => {
+    const summary = summarizeCleaningTodayBySide([row(null, "am", "done"), { ...row("boh", "pm", "planned"), item: { zone: null } }]);
+    expect(summary.boh).toEqual({ am: { done: 1, total: 1 }, pm: { done: 0, total: 1 } });
+    expect(summary.foh).toBeUndefined();
   });
 });
 

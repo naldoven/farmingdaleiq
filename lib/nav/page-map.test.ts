@@ -184,102 +184,114 @@ describe("catering drivers page", () => {
   });
 });
 
-describe("cleaning group", () => {
-  const cleaning = () => NAV_GROUPS.find((g) => g.label === "Cleaning");
+describe("cleaning groups, one per side", () => {
+  const SIDES = [
+    ["boh", "Cleaning: Back of house"],
+    ["foh", "Cleaning: Front of house"],
+  ] as const;
+  const group = (label: string) => NAV_GROUPS.find((g) => g.label === label);
 
-  it("lists Today, Week board, Found and fixed, Master list, Walkthrough, Stats in that order", () => {
-    const rows = cleaning()?.items.filter((i) => !i.hidden);
-    expect(rows?.map((i) => [i.label, i.href])).toEqual([
-      ["Today", "/cleaning"],
-      ["Week board", "/cleaning/week"],
-      ["Found and fixed", "/cleaning/finds"],
-      ["Master list", "/cleaning/items"],
-      ["Walkthrough", "/cleaning/walkthrough"],
-      ["Stats", "/cleaning/stats"],
-    ]);
+  it("has no single Cleaning group any more, only the two sides", () => {
+    expect(NAV_GROUPS.some((g) => g.label === "Cleaning")).toBe(false);
+    expect(NAV_GROUPS.filter((g) => g.label.startsWith("Cleaning")).map((g) => g.label)).toEqual(
+      SIDES.map(([, label]) => label),
+    );
   });
 
-  it("gates every row on cleaning.complete except Stats, which needs cleaning.view_reports", () => {
-    const rows = cleaning()?.items.filter((i) => !i.hidden) ?? [];
-    for (const row of rows) {
-      expect(row.permission, row.href).toBe(row.href === "/cleaning/stats" ? "cleaning.view_reports" : "cleaning.complete");
-    }
-  });
+  describe.each(SIDES)("%s", (side, label) => {
+    const base = `/cleaning/${side}`;
 
-  it("gives Today and Week board their own header titles", () => {
-    expect(resolveHeader("/cleaning")).toMatchObject({ variant: "subpage", title: "Today", backHref: "/", showBack: true });
-    expect(resolveHeader("/cleaning/week")).toMatchObject({
-      variant: "subpage",
-      title: "Week board",
-      backHref: "/cleaning",
-      showBack: true,
+    it("lists Today, Week board, Found and fixed, Master list, Walkthrough, Stats in that order", () => {
+      const rows = group(label)?.items.filter((i) => !i.hidden);
+      expect(rows?.map((i) => [i.label, i.href])).toEqual([
+        ["Today", base],
+        ["Week board", `${base}/week`],
+        ["Found and fixed", `${base}/finds`],
+        ["Master list", `${base}/items`],
+        ["Walkthrough", `${base}/walkthrough`],
+        ["Stats", `${base}/stats`],
+      ]);
+    });
+
+    it("gates every row on cleaning.complete except Stats, which needs cleaning.view_reports", () => {
+      const rows = group(label)?.items.filter((i) => !i.hidden) ?? [];
+      for (const row of rows) {
+        expect(row.permission, row.href).toBe(row.href === `${base}/stats` ? "cleaning.view_reports" : "cleaning.complete");
+      }
+    });
+
+    it("gives Today and Week board their own header titles", () => {
+      // Today's parent path (/cleaning) only redirects back here, so its chevron goes Home.
+      expect(resolveHeader(base)).toMatchObject({ variant: "subpage", title: "Today", backHref: "/", showBack: true });
+      expect(resolveHeader(`${base}/week`)).toMatchObject({
+        variant: "subpage",
+        title: "Week board",
+        backHref: base,
+        showBack: true,
+      });
+    });
+
+    it("gives Found and fixed and Stats their own header titles, not Today", () => {
+      expect(resolveHeader(`${base}/finds`)).toMatchObject({ title: "Found and fixed", backHref: base, showBack: true });
+      expect(resolveHeader(`${base}/stats`)).toMatchObject({ title: "Stats", backHref: base, showBack: true });
+    });
+
+    it("titles the print view as part of the week board and backs out to it", () => {
+      expect(resolveHeader(`${base}/week/print`)).toMatchObject({ title: "Week board", backHref: `${base}/week` });
+      expect(activeNavHref(`${base}/week/print`)).toBe(`${base}/week`);
+    });
+
+    it("titles settings as Cleaning settings, not Today, though it has no sidebar row", () => {
+      // Without its own entry the side's prefix would title the page "Today".
+      expect(resolveHeader(`${base}/settings`)).toMatchObject({
+        variant: "subpage",
+        title: "Cleaning settings",
+        backHref: base,
+        showBack: true,
+      });
+      expect(findNavItem(`${base}/settings`)).toMatchObject({ hidden: true });
+      expect(allItems(visibleNavGroups(null))).not.toContain(`${base}/settings`);
+      expect(allItems(visibleNavGroups(new Set(navPermissionKeys())))).not.toContain(`${base}/settings`);
+      expect(activeNavGroupLabel(`${base}/settings`)).toBe(label);
+    });
+
+    it("highlights Today only on the side's landing page, never alongside a deeper page", () => {
+      // /cleaning/<side>/week matches "/cleaning/<side>" by prefix too; only
+      // the deeper page may be current, or Today and Week board both read as selected.
+      expect(activeNavHref(base)).toBe(base);
+      expect(activeNavHref(`${base}/week`)).toBe(`${base}/week`);
+      expect(activeNavHref(`${base}/items`)).toBe(`${base}/items`);
+      expect(activeNavHref(`${base}/items/abc-123`)).toBe(`${base}/items`);
+      expect(activeNavHref(`${base}/walkthrough`)).toBe(`${base}/walkthrough`);
+      expect(activeNavHref(`${base}/finds`)).toBe(`${base}/finds`);
+      expect(activeNavHref(`${base}/stats`)).toBe(`${base}/stats`);
+      expect(activeNavGroupLabel(`${base}/week`)).toBe(label);
+      expect(activeNavGroupLabel(`${base}/stats`)).toBe(label);
     });
   });
 
-  it("gives Found and fixed and Stats their own header titles, not Today", () => {
-    expect(resolveHeader("/cleaning/finds")).toMatchObject({
-      variant: "subpage",
-      title: "Found and fixed",
-      backHref: "/cleaning",
-      showBack: true,
-    });
-    expect(resolveHeader("/cleaning/stats")).toMatchObject({
-      variant: "subpage",
-      title: "Stats",
-      backHref: "/cleaning",
-      showBack: true,
-    });
+  it("never lights up the other side's rows or group", () => {
+    expect(activeNavHref("/cleaning/foh/week")).toBe("/cleaning/foh/week");
+    expect(activeNavGroupLabel("/cleaning/foh/week")).toBe("Cleaning: Front of house");
+    expect(activeNavGroupLabel("/cleaning/boh/week")).toBe("Cleaning: Back of house");
   });
 
-  it("titles the print view as part of the week board and backs out to it", () => {
-    expect(resolveHeader("/cleaning/week/print")).toMatchObject({ title: "Week board", backHref: "/cleaning/week" });
-    expect(activeNavHref("/cleaning/week/print")).toBe("/cleaning/week");
-  });
-
-  it("titles settings as Cleaning settings, not Today, though it has no sidebar row", () => {
-    // Without its own entry the /cleaning prefix would title the page "Today".
-    expect(resolveHeader("/cleaning/settings")).toMatchObject({
-      variant: "subpage",
-      title: "Cleaning settings",
-      showBack: true,
-    });
-    expect(findNavItem("/cleaning/settings")).toMatchObject({ hidden: true });
-    expect(allItems(visibleNavGroups(null))).not.toContain("/cleaning/settings");
-    expect(allItems(visibleNavGroups(new Set(navPermissionKeys())))).not.toContain("/cleaning/settings");
-    expect(activeNavGroupLabel("/cleaning/settings")).toBe("Cleaning");
-  });
-
-  it("highlights Today only on /cleaning and Week board on the week board", () => {
-    // /cleaning/week matches "/cleaning" by prefix too; only the deeper page
-    // may be current, or Today and Week board both read as selected.
-    expect(activeNavHref("/cleaning")).toBe("/cleaning");
-    expect(activeNavHref("/cleaning/week")).toBe("/cleaning/week");
-    expect(activeNavHref("/cleaning/items")).toBe("/cleaning/items");
-    expect(activeNavHref("/cleaning/items/abc-123")).toBe("/cleaning/items");
-    expect(activeNavHref("/cleaning/walkthrough")).toBe("/cleaning/walkthrough");
-    expect(activeNavGroupLabel("/cleaning/week")).toBe("Cleaning");
-  });
-
-  it("highlights Found and fixed and Stats on their own routes, never Today", () => {
-    expect(activeNavHref("/cleaning/finds")).toBe("/cleaning/finds");
-    expect(activeNavHref("/cleaning/stats")).toBe("/cleaning/stats");
-    expect(activeNavGroupLabel("/cleaning/finds")).toBe("Cleaning");
-    expect(activeNavGroupLabel("/cleaning/stats")).toBe("Cleaning");
-  });
-
-  it("shows to a viewer with cleaning.complete and hides without it", () => {
+  it("shows both sections to a viewer with cleaning.complete and hides them without it", () => {
     const visible = allItems(visibleNavGroups(new Set(["cleaning.complete"])));
-    for (const href of ["/cleaning", "/cleaning/week", "/cleaning/finds", "/cleaning/items", "/cleaning/walkthrough"]) {
-      expect(visible).toContain(href);
+    for (const [side] of SIDES) {
+      for (const sub of ["", "/week", "/finds", "/items", "/walkthrough"]) {
+        expect(visible).toContain(`/cleaning/${side}${sub}`);
+      }
     }
-    expect(visibleNavGroups(new Set<string>()).some((g) => g.label === "Cleaning")).toBe(false);
+    expect(visibleNavGroups(new Set<string>()).some((g) => g.label.startsWith("Cleaning"))).toBe(false);
   });
 
   it("shows Stats only to a viewer with cleaning.view_reports", () => {
-    expect(allItems(visibleNavGroups(new Set(["cleaning.complete"])))).not.toContain("/cleaning/stats");
+    expect(allItems(visibleNavGroups(new Set(["cleaning.complete"])))).not.toContain("/cleaning/boh/stats");
     const reports = allItems(visibleNavGroups(new Set(["cleaning.view_reports"])));
-    expect(reports).toContain("/cleaning/stats");
-    expect(reports).not.toContain("/cleaning/finds");
+    expect(reports).toContain("/cleaning/boh/stats");
+    expect(reports).toContain("/cleaning/foh/stats");
+    expect(reports).not.toContain("/cleaning/boh/finds");
     // The layout fans hasPermission out over these keys, so the new key must be in the set.
     expect(navPermissionKeys()).toContain("cleaning.view_reports");
   });

@@ -7,6 +7,7 @@
  * means this repo (People & Teams) already has a real implementation.
  */
 
+import { SIDE_LABEL, cleaningPath, type Side } from "@/app/(app)/cleaning/sides";
 import type { PermissionKey } from "@/lib/auth/permissions";
 import { APP_FEATURES } from "@/lib/features";
 
@@ -31,6 +32,12 @@ export interface NavItem {
    * sidebar instead of navigating (Home hit exactly that with /guide).
    */
   hidden?: boolean;
+  /**
+   * Where the header's back chevron goes when it is not the parent path. A
+   * side's Today screen lives at /cleaning/boh, whose parent path /cleaning is
+   * only a redirect back to it, so the chevron would loop on itself.
+   */
+  backHref?: string;
 }
 
 /**
@@ -66,6 +73,77 @@ export interface NavGroup {
   /** Icon shown beside the group in the sidebar, and alone in the icon rail. */
   icon: NavIconName;
   items: NavItem[];
+}
+
+/**
+ * One Cleaning section per side of the house (docs/CLEANING-PLAN.md "Front and
+ * back of house"). The same screens, so the same six rows and the hidden
+ * Settings entry, each under that side's path. Built from one function so the
+ * two sections can never drift apart.
+ */
+function cleaningNavGroup(side: Side): NavGroup {
+  const owner = "Cleaning";
+  return {
+    label: `Cleaning: ${SIDE_LABEL[side]}`,
+    icon: "cleaning",
+    items: [
+      {
+        href: cleaningPath(side),
+        permission: "cleaning.complete",
+        label: "Today",
+        description: `Today's AM and PM cleans for ${SIDE_LABEL[side].toLowerCase()}; photograph each one done.`,
+        owner,
+        backHref: "/",
+      },
+      {
+        href: cleaningPath(side, "week"),
+        permission: "cleaning.complete",
+        label: "Week board",
+        description: "The week's cleans by day: move, skip or pull in; print the paper sheet.",
+        owner,
+      },
+      {
+        href: cleaningPath(side, "finds"),
+        permission: "cleaning.complete",
+        label: "Found and fixed",
+        description: "Leaders' log of problems spotted and fixed on the spot, each with a photo.",
+        owner,
+      },
+      {
+        href: cleaningPath(side, "items"),
+        permission: "cleaning.complete",
+        label: "Master list",
+        description: "Every cleanable item by zone with last and next clean; review walkthrough drafts.",
+        owner,
+      },
+      {
+        href: cleaningPath(side, "walkthrough"),
+        permission: "cleaning.complete",
+        label: "Walkthrough",
+        description: "Camera: photograph items and tag zone and cadence.",
+        owner,
+      },
+      {
+        href: cleaningPath(side, "stats"),
+        permission: "cleaning.view_reports",
+        label: "Stats",
+        description:
+          "Shift-leader on-time and misses by month, completion by area, the trend and the most overdue cleans.",
+        owner,
+      },
+      {
+        // Planners reach it from the week board, so it has a title for the
+        // header but no sidebar row. Without this entry the header would fall
+        // back to the "Today" label via the side's prefix.
+        href: cleaningPath(side, "settings"),
+        permission: "cleaning.complete",
+        label: "Cleaning settings",
+        description: "Slot caps, which zones are on the board, and cleaning coordinators.",
+        owner,
+        hidden: true,
+      },
+    ],
+  };
 }
 
 const SETUPS_AND_SHIFTS_ITEMS: NavItem[] = [
@@ -171,65 +249,8 @@ export const NAV_GROUPS: NavGroup[] = [
       },
     ],
   },
-  {
-    label: "Cleaning",
-    icon: "cleaning",
-    items: [
-      {
-        href: "/cleaning",
-        permission: "cleaning.complete",
-        label: "Today",
-        description: "Today's AM and PM cleans; photograph each one done.",
-        owner: "Cleaning",
-      },
-      {
-        href: "/cleaning/week",
-        permission: "cleaning.complete",
-        label: "Week board",
-        description: "The week's cleans by day: move, skip or pull in; print the paper sheet.",
-        owner: "Cleaning",
-      },
-      {
-        href: "/cleaning/finds",
-        permission: "cleaning.complete",
-        label: "Found and fixed",
-        description: "Leaders' log of problems spotted and fixed on the spot, each with a photo.",
-        owner: "Cleaning",
-      },
-      {
-        href: "/cleaning/items",
-        permission: "cleaning.complete",
-        label: "Master list",
-        description: "Every cleanable item by zone with last and next clean; review walkthrough drafts.",
-        owner: "Cleaning",
-      },
-      {
-        href: "/cleaning/walkthrough",
-        permission: "cleaning.complete",
-        label: "Walkthrough",
-        description: "Camera: photograph items and tag zone and cadence.",
-        owner: "Cleaning",
-      },
-      {
-        href: "/cleaning/stats",
-        permission: "cleaning.view_reports",
-        label: "Stats",
-        description: "Shift-leader on-time and misses by month, completion by area, the store trend and the most overdue cleans.",
-        owner: "Cleaning",
-      },
-      {
-        // Planners reach it from the week board, so it has a title for the
-        // header but no sidebar row. Without this entry the header would fall
-        // back to the "Today" label via the /cleaning prefix.
-        href: "/cleaning/settings",
-        permission: "cleaning.complete",
-        label: "Cleaning settings",
-        description: "Slot caps, which zones are on the board, and cleaning coordinators.",
-        owner: "Cleaning",
-        hidden: true,
-      },
-    ],
-  },
+  cleaningNavGroup("boh"),
+  cleaningNavGroup("foh"),
   {
     label: "Guest Recovery",
     icon: "guest_recovery",
@@ -784,7 +805,7 @@ export function resolveHeader(pathname: string): ResolvedHeader {
 
   const exact = findNavItem(pathname);
   if (exact) {
-    return { variant: "subpage", title: exact.label, backHref, showBack: true };
+    return { variant: "subpage", title: exact.label, backHref: exact.backHref ?? backHref, showBack: true };
   }
 
   // Longest-prefix match for nested/detail routes so they inherit their
