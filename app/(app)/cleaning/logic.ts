@@ -15,6 +15,33 @@ export interface MarkupData {
   strokes: { points: [number, number][] }[];
 }
 
+/**
+ * The picture shown with a clean or master-list item. "reference" is the
+ * official photo of what the item should look like. "last_clean" is the newest
+ * accepted after-photo, used only when no reference exists; it carries its own
+ * kind so the screen can say so and nobody mistakes it for the reference.
+ */
+export type ImageKind = "reference" | "last_clean";
+
+export interface CardImage {
+  url: string;
+  markup: MarkupData | null;
+  kind: ImageKind;
+}
+
+/** What a card knows about its item's picture. `unavailable`: a photo exists but its URL did not sign. */
+export interface ItemImage {
+  image: CardImage | null;
+  unavailable: boolean;
+}
+
+export const NO_IMAGE: ItemImage = { image: null, unavailable: false };
+
+/** "Reference" or "Last clean", the caption under a thumbnail. */
+export function imageLabel(kind: ImageKind): string {
+  return kind === "reference" ? "Reference" : "Last clean";
+}
+
 export interface CadenceLike {
   kind: string;
   days_of_week: number[] | null;

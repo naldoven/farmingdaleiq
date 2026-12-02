@@ -1,5 +1,5 @@
 import { STORE_WEEKDAYS, type ItemKind } from "@/app/(app)/cleaning/constants";
-import { cadenceLabel } from "@/app/(app)/cleaning/logic";
+import { cadenceLabel, NO_IMAGE, type ItemImage } from "@/app/(app)/cleaning/logic";
 import {
   addDays,
   isoWeekday,
@@ -176,6 +176,8 @@ export interface BoardCard {
   status: AssignmentStatus;
   skipReason: string | null;
   tags: BoardTag[];
+  /** The item's reference picture, or its last accepted clean when it has none. */
+  image: ItemImage;
 }
 
 /** Origin and skip tags (plan "Missed" and "Skip"). Constants and auto-placed cleans carry none. */
@@ -236,7 +238,12 @@ function compareCards(a: BoardCard, b: BoardCard): number {
   );
 }
 
-export function buildCards(assignments: BoardAssignment[], items: BoardItem[], zones: BoardZone[]): BoardCard[] {
+export function buildCards(
+  assignments: BoardAssignment[],
+  items: BoardItem[],
+  zones: BoardZone[],
+  images?: ReadonlyMap<string, ItemImage>,
+): BoardCard[] {
   const itemById = new Map(items.map((i) => [i.id, i]));
   const zoneById = new Map(zones.map((z) => [z.id, z]));
   return assignments
@@ -260,6 +267,7 @@ export function buildCards(assignments: BoardAssignment[], items: BoardItem[], z
         status: a.status,
         skipReason: a.skip_reason,
         tags: cardTags(a.origin, a.status, a.skip_reason),
+        image: images?.get(a.item_id) ?? NO_IMAGE,
       };
     })
     .sort(compareCards);
@@ -327,6 +335,8 @@ export interface WeekViewInput {
   items: BoardItem[];
   zones: BoardZone[];
   caps: CapRecord;
+  /** Item id to its picture. The print sheet leaves this out and prints names only. */
+  images?: ReadonlyMap<string, ItemImage>;
   /** Drop cards before grouping, for example the print sheet's side filter. */
   include?: (card: BoardCard) => boolean;
 }
@@ -336,7 +346,7 @@ export interface WeekViewInput {
  * day. The same shape feeds the board and the print table.
  */
 export function buildWeekView(input: WeekViewInput): DayView[] {
-  const all = buildCards(input.assignments, input.items, input.zones);
+  const all = buildCards(input.assignments, input.items, input.zones, input.images);
   const cards = input.include ? all.filter(input.include) : all;
   return weekDays(input.weekStart).map((day) => {
     const dayCards = cards.filter((c) => c.date === day.date);

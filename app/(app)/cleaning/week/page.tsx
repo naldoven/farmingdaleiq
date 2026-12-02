@@ -14,6 +14,7 @@ import {
 } from "@/app/(app)/cleaning/board-view";
 import {
   canPlanCleaning,
+  loadItemImageSources,
   loadItems,
   loadLastDone,
   loadPlannedBefore,
@@ -22,7 +23,9 @@ import {
   loadWeek,
   loadWeekAssignments,
   loadZones,
+  signPhotoUrls,
 } from "@/app/(app)/cleaning/queries";
+import { buildItemImages, imagePaths } from "@/app/(app)/cleaning/items/view";
 import { weekStartSchema } from "@/app/(app)/cleaning/validation";
 import { loadPlanItems } from "@/app/(app)/cleaning/week-build";
 import { addDays, boardWeekStart, dueNotPlaced, projectLastDone } from "@/app/(app)/cleaning/week-logic";
@@ -80,12 +83,19 @@ export default async function CleaningWeekPage({ searchParams }: { searchParams:
   const canBuild = canPlan && addDays(weekStart, 5) >= clock.today;
 
   const assignments = toBoardAssignments(assignmentRows);
+
+  // Pictures only for items that are on this week's board, signed in ONE call.
+  const boardItemIds = [...new Set(assignments.map((a) => a.item_id))];
+  const imageSources = await loadItemImageSources(supabase, boardItemIds);
+  const signedUrls = await signPhotoUrls(supabase, imagePaths(imageSources));
+
   const days = buildWeekView({
     weekStart,
     assignments,
     items,
     zones,
     caps: Object.fromEntries(caps),
+    images: buildItemImages(boardItemIds, imageSources, signedUrls),
   });
 
   // The tray reads "due, not placed" against a finished build. Before it, every
@@ -161,7 +171,7 @@ export default async function CleaningWeekPage({ searchParams }: { searchParams:
             days={days}
             tray={trayRows(trayIds, items, zones)}
             pullItems={canPlan ? buildPullItems(planItems, items, zones) : []}
-            onBoardItemIds={[...new Set(assignments.map((a) => a.item_id))]}
+            onBoardItemIds={boardItemIds}
           />
         </>
       )}

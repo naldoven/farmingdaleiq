@@ -228,6 +228,34 @@ walkthrough day on; variables join as drafts are approved.
 - **To post finds to Discord**: point "Cleaning: found and fixed (with photo)" at
   #cleaning in `/settings/discord`, next to the other two Cleaning rows.
 
+## Reference pictures on the lists (added 2026-12-02)
+
+Staff asked to see what they are cleaning, not only its name. No migration.
+
+- **Today cards and the week board** show the item's reference photo as a small
+  thumbnail with a caption. On Today, a tap opens it full size with its drawn markup. On
+  the board, a read-only card opens it the same way; a planner's card is already a button
+  that opens the options sheet, which shows the picture beside the item name.
+- **A done clean on Today** keeps its after-photo, captioned "After", under the reference
+  thumbnail, so the two are never confused.
+- **Completion**: tapping Done or "Checked, not needed" on an item with a picture first
+  shows it full size with an "Open camera" button, so the leader shoots the same spot.
+  Items with no picture go straight to the camera, as before.
+- **No reference photo yet**: the card shows the item's newest accepted after-photo
+  instead, captioned "Last clean", with a line saying it is a guide and not the standard.
+  Accepted means done, not rejected, with a photo; "checked, not needed" shots never
+  count. With neither, the card shows the name only.
+- **Needs photo** (`/cleaning/items`): a chip counts active items with no reference photo.
+  Turned on, the list shows only those, each with an "Add photo" button that opens
+  `/cleaning/walkthrough?item=<id>`. The walkthrough camera opens with its first shot set
+  to "Already on the list" for that item, so one save attaches the photo. Later shots in
+  the same walk are back to new items. The id only preselects: the save route still
+  checks the item.
+- **Cost control**: each page signs every photo it shows in one `signPhotoUrls` call. The
+  last-clean lookup runs only for items with no reference photo, 100 per query, newest
+  first with a row limit. If a page of rows comes back full, the items still without a
+  photo are looked up one at a time, so Supabase's 1000-row cap cannot hide an item.
+
 ## Build phases
 
 **Phase 0, this week (no code):** add the Cleaning section and tables to

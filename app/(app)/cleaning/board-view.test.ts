@@ -445,3 +445,30 @@ describe("small helpers", () => {
     expect(isPastDay("2026-10-29", "2026-10-28")).toBe(false);
   });
 });
+
+describe("card pictures", () => {
+  const image = { image: { url: "https://signed/r.jpg", markup: null, kind: "last_clean" as const }, unavailable: false };
+
+  it("puts the item's picture on its card and none on the others", () => {
+    const cards = buildCards(
+      [row("r1", "a", MON, "am"), row("r2", "b", MON, "am")],
+      [item("a", GREEN, "constant"), item("b", GREEN, "constant")],
+      ZONES,
+      new Map([["a", image]]),
+    );
+    expect(cards.find((c) => c.itemId === "a")!.image).toEqual(image);
+    expect(cards.find((c) => c.itemId === "b")!.image).toEqual({ image: null, unavailable: false });
+  });
+
+  it("carries pictures through the week view, and stays picture-free without them", () => {
+    const base = {
+      weekStart: MON,
+      assignments: [row("r1", "a", MON, "am")],
+      items: [item("a", GREEN, "constant")],
+      zones: ZONES,
+      caps: caps(5),
+    };
+    expect(buildWeekView({ ...base, images: new Map([["a", image]]) })[0]!.am.cards[0]!.image).toEqual(image);
+    expect(buildWeekView(base)[0]!.am.cards[0]!.image).toEqual({ image: null, unavailable: false });
+  });
+});

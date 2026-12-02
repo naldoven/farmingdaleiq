@@ -4,6 +4,8 @@ import { useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Camera, Loader2, RotateCcw } from "lucide-react";
 
+import type { CardImage } from "@/app/(app)/cleaning/logic";
+import { ReferenceDialog } from "@/components/cleaning/reference-photo";
 import { Button } from "@/components/ui/button";
 import { CLEANING_PHOTO, downscaleImageToJpeg, readUploadErrorMessage } from "@/lib/images/client-image";
 
@@ -17,6 +19,11 @@ import { CLEANING_PHOTO, downscaleImageToJpeg, readUploadErrorMessage } from "@/
  * memory behind a Retry button: nobody re-shoots because the wifi blinked.
  * "New photo" is the way out when a retry cannot help (the photo id was used
  * elsewhere, say), and it starts a fresh id.
+ *
+ * With a reference picture, tapping either button first shows it full size
+ * (with its drawn markup) and an "Open camera" button, so the leader shoots
+ * the same spot. The camera opens from that button's own tap: browsers only
+ * allow it from a direct tap. Without a picture the camera opens at once.
  *
  * While a shot is being prepared, sent or refreshed the buttons are gone
  * rather than disabled, so a second tap has nothing to land on.
@@ -38,10 +45,13 @@ export function CompleteCleanButton({
   assignmentId,
   itemName,
   ifNeeded,
+  reference = null,
 }: {
   assignmentId: string;
   itemName: string;
   ifNeeded: boolean;
+  /** The item's picture to look at before shooting; null when it has none. */
+  reference?: CardImage | null;
 }) {
   const router = useRouter();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -51,10 +61,15 @@ export function CompleteCleanButton({
   const [phase, setPhase] = useState<Phase>("idle");
   const [shot, setShot] = useState<Shot | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [showReference, setShowReference] = useState(false);
   const [refreshing, startRefresh] = useTransition();
 
   function pick(notNeeded: boolean) {
     notNeededRef.current = notNeeded;
+    if (reference) {
+      setShowReference(true);
+      return;
+    }
     inputRef.current?.click();
   }
 
@@ -191,6 +206,20 @@ export function CompleteCleanButton({
           </div>
         </>
       )}
+      {reference ? (
+        <ReferenceDialog image={reference} itemName={itemName} open={showReference} onOpenChange={setShowReference}>
+          <Button
+            className="h-14 w-full rounded-lg text-[17px]"
+            onClick={() => {
+              setShowReference(false);
+              inputRef.current?.click();
+            }}
+          >
+            <Camera aria-hidden="true" />
+            Open camera
+          </Button>
+        </ReferenceDialog>
+      ) : null}
       {/* capture="environment" opens the camera app on a phone and the file
           picker on a desktop. It is a hint, so the file may still come from
           the gallery; the proof is the photo plus who and when. */}

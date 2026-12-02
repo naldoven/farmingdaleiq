@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/app/(app)/cleaning/actions", () => ({
@@ -22,6 +22,7 @@ function row(overrides: Partial<ItemListRow> & { id: string; name: string }): It
     photoUrl: null,
     photoMissing: false,
     markup: null,
+    needsPhoto: false,
     dueState: null,
     dueStateText: null,
     dueLabel: null,
@@ -112,5 +113,41 @@ describe("ItemList due dots", () => {
     expect(screen.getByText("New vent")).toBeInTheDocument();
     expect(screen.queryByText(/last cleaned|never cleaned/i)).not.toBeInTheDocument();
     expect(screen.queryByRole("img", { name: /overdue|due this week|not due/i })).not.toBeInTheDocument();
+  });
+});
+
+describe("ItemList needs photo", () => {
+  const rows = [
+    row({ id: "a", name: "Hood filters", needsPhoto: true }),
+    row({ id: "b", name: "Mop sink", needsPhoto: false, photoUrl: "https://signed.test/b.jpg" }),
+    row({ id: "c", name: "Boards", needsPhoto: true }),
+    row({ id: "d", name: "New vent", status: "draft" }),
+  ];
+
+  it("counts active items without a photo and shows no Add photo button until the filter is on", () => {
+    render(<ItemList zones={[ZONE]} canPlan={false} rows={rows} />);
+    expect(screen.getByRole("button", { name: /Needs photo 2/ })).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByRole("link", { name: /Add photo/ })).toBeNull();
+    expect(screen.getByText("Mop sink")).toBeInTheDocument();
+  });
+
+  it("narrows the list to those items and links each to the camera for that item", () => {
+    render(<ItemList zones={[ZONE]} canPlan={false} rows={rows} />);
+    fireEvent.click(screen.getByRole("button", { name: /Needs photo 2/ }));
+    expect(screen.getByText("Hood filters")).toBeInTheDocument();
+    expect(screen.getByText("Boards")).toBeInTheDocument();
+    expect(screen.queryByText("Mop sink")).toBeNull();
+    expect(screen.queryByText("New vent")).toBeNull();
+    expect(screen.getByRole("link", { name: "Add photo: Hood filters" })).toHaveAttribute(
+      "href",
+      "/cleaning/walkthrough?item=a",
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Needs photo 2/ }));
+    expect(screen.getByText("Mop sink")).toBeInTheDocument();
+  });
+
+  it("hides the chip when every active item has a photo", () => {
+    render(<ItemList zones={[ZONE]} canPlan={false} rows={[row({ id: "b", name: "Mop sink" })]} />);
+    expect(screen.queryByRole("button", { name: /Needs photo/ })).toBeNull();
   });
 });

@@ -244,4 +244,33 @@ describe("CompleteCleanButton", () => {
     expect(fetchMock).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: /^Done/ })).toBeInTheDocument();
   });
+
+  it("shows the reference picture first and opens the camera only from its own button", async () => {
+    fetchMock.mockResolvedValue(jsonResponse(200, { ok: true, status: "done" }));
+    const reference = { url: "https://signed.test/ref.jpg", markup: null, kind: "reference" as const };
+    const { input } = setup({ reference });
+    const click = vi.spyOn(input, "click");
+
+    fireEvent.click(screen.getByRole("button", { name: /^Done/ }));
+    expect(click).not.toHaveBeenCalled();
+    expect(screen.getByRole("img", { name: "Reference photo of Mop sink" })).toHaveAttribute("src", reference.url);
+
+    fireEvent.click(screen.getByRole("button", { name: "Open camera" }));
+    expect(click).toHaveBeenCalledTimes(1);
+    await takePhoto(input);
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+    expect(sentPayload().payload.notNeeded).toBe(false);
+  });
+
+  it("keeps the not-needed choice through the reference step", async () => {
+    fetchMock.mockResolvedValue(jsonResponse(200, { ok: true, status: "not_needed" }));
+    const reference = { url: "https://signed.test/ref.jpg", markup: null, kind: "last_clean" as const };
+    const { input } = setup({ ifNeeded: true, reference });
+    fireEvent.click(screen.getByRole("button", { name: /Checked, not needed/ }));
+    expect(screen.getByText(/not the standard/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Open camera" }));
+    await takePhoto(input);
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+    expect(sentPayload().payload.notNeeded).toBe(true);
+  });
 });

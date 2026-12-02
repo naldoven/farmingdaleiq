@@ -2,14 +2,15 @@ import { CheckCircle2 } from "lucide-react";
 
 import { progressText, type CardTag, type TodayCard } from "@/app/(app)/cleaning/today-view";
 import { CompleteCleanButton } from "@/components/cleaning/complete-clean-button";
+import { ReferenceThumb } from "@/components/cleaning/reference-photo";
 import { RejectCleanButton } from "@/components/cleaning/today-reject-button";
 import { SectionCard, StatusBadge } from "@/components/mobile";
 import { cn } from "@/lib/utils";
 
 /**
  * Server-rendered pieces of the Today screen. The only client code inside is
- * the two buttons; everything else is plain markup, so the list paints
- * without waiting on JavaScript on store wifi.
+ * the two buttons and the tap-to-enlarge picture; everything else is plain
+ * markup, so the list paints without waiting on JavaScript on store wifi.
  */
 
 const TAG_TONE: Record<CardTag["kind"], "warning" | "danger" | "neutral"> = {
@@ -35,7 +36,8 @@ function ZoneDot({ color }: { color: string }) {
   );
 }
 
-function Thumb({ card }: { card: TodayCard }) {
+/** The photo taken when the clean was finished. Captioned so it is not mistaken for the reference. */
+function AfterThumb({ card }: { card: TodayCard }) {
   if (card.photoUrl) {
     return (
       <a
@@ -43,7 +45,7 @@ function Thumb({ card }: { card: TodayCard }) {
         target="_blank"
         rel="noreferrer"
         aria-label={`Open the photo of ${card.itemName}`}
-        className="shrink-0"
+        className="block w-[72px] shrink-0"
       >
         {/* The signed URL is short-lived, so next/image's cache would only hold a dead link. */}
         {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -52,19 +54,36 @@ function Thumb({ card }: { card: TodayCard }) {
           alt=""
           loading="lazy"
           decoding="async"
-          className="h-16 w-16 rounded-lg border border-line object-cover"
+          className="h-[72px] w-[72px] rounded-lg border border-line object-cover"
         />
+        <span className="mt-1 block text-center text-[11px] font-semibold leading-tight text-muted-ink">After</span>
       </a>
     );
   }
   if (card.photoMissing) {
     return (
-      <span className="flex h-16 w-16 shrink-0 items-center justify-center rounded-lg border border-dashed border-line px-1 text-center text-[11px] leading-tight text-muted-ink">
+      <span className="flex h-[72px] w-[72px] shrink-0 items-center justify-center rounded-lg border border-dashed border-line px-1 text-center text-[11px] leading-tight text-muted-ink">
         Photo unavailable
       </span>
     );
   }
   return null;
+}
+
+/**
+ * Left column of a card: the item's picture (tap to enlarge) and, once the
+ * clean is done, the after-photo under it. A card with neither shows no
+ * column, so an item with no photo at all keeps the name-only layout.
+ */
+function Thumbs({ card }: { card: TodayCard }) {
+  const hasReference = Boolean(card.reference.image) || card.reference.unavailable;
+  if (!hasReference && !card.photoUrl && !card.photoMissing) return null;
+  return (
+    <div className="flex shrink-0 flex-col gap-2">
+      <ReferenceThumb item={card.reference} itemName={card.itemName} />
+      <AfterThumb card={card} />
+    </div>
+  );
 }
 
 /**
@@ -84,7 +103,7 @@ export function TodayCardRow({
   return (
     <li className="flex flex-col gap-3 px-4 py-3">
       <div className="flex items-start gap-3">
-        <Thumb card={card} />
+        <Thumbs card={card} />
         <div className="flex min-w-0 flex-1 flex-col gap-1.5">
           <span className="flex items-center gap-2 text-[13px] font-semibold text-muted-ink">
             <ZoneDot color={card.zoneColor} />
@@ -121,7 +140,12 @@ export function TodayCardRow({
         </div>
       </div>
       {interactive && card.status === "planned" ? (
-        <CompleteCleanButton assignmentId={card.id} itemName={card.itemName} ifNeeded={card.ifNeeded} />
+        <CompleteCleanButton
+          assignmentId={card.id}
+          itemName={card.itemName}
+          ifNeeded={card.ifNeeded}
+          reference={card.reference.image}
+        />
       ) : null}
       {card.canReject ? <RejectCleanButton id={card.id} itemName={card.itemName} /> : null}
     </li>

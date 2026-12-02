@@ -145,6 +145,26 @@ describe("WalkthroughCamera", () => {
     expect(payload.target).toEqual({ mode: "existing", itemId: ITEM_MOP });
   });
 
+  it("opens pointed at the item from the 'Needs photo' link, for the first shot only", async () => {
+    fetchMock.mockResolvedValue(jsonResponse(201, { ok: true, itemId: ITEM_MOP, duplicate: false }));
+    const { container } = render(
+      <WalkthroughCamera zones={zones} items={items} exitHref="/cleaning/items" userId={USER} presetItemId={ITEM_MOP} />,
+    );
+    expect(screen.getByText(/Photo for Mop sink/)).toBeInTheDocument();
+
+    await addPhoto(container);
+    expect(screen.getByText("Photo goes to: Mop sink")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Save and keep shooting" }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    const payload = JSON.parse((fetchMock.mock.calls[0][1].body as FormData).get("payload") as string);
+    expect(payload.target).toEqual({ mode: "existing", itemId: ITEM_MOP });
+
+    // The next shot is back to a new item, so a second photo is not filed under the same one.
+    await waitFor(() => expect(screen.queryByText("Photo details")).toBeNull());
+    await addPhoto(container);
+    expect(screen.getByPlaceholderText("What needs cleaning?")).toBeInTheDocument();
+  });
+
   it("holds a refused shot with the server's reason and keeps it on the phone", async () => {
     fetchMock.mockResolvedValue(jsonResponse(400, { ok: false, error: "Check its details." }));
     const { container } = render(<WalkthroughCamera zones={zones} items={items} exitHref="/cleaning/items" userId={USER} />);

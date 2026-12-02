@@ -36,6 +36,7 @@ function card(over: Partial<BoardCard> = {}): BoardCard {
     status: "planned",
     skipReason: null,
     tags: [],
+    image: { image: null, unavailable: false },
     ...over,
   };
 }
@@ -53,6 +54,17 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("a planned card", () => {
+  it("shows the item's picture with its label in the sheet", () => {
+    renderSheet(
+      card({ image: { image: { url: "https://signed.test/l.jpg", markup: null, kind: "last_clean" }, unavailable: false } }),
+    );
+    expect(screen.getByRole("img", { name: "Last clean photo of Vent above boards" })).toHaveAttribute(
+      "src",
+      "https://signed.test/l.jpg",
+    );
+    expect(screen.getByText(/not the standard/)).toBeInTheDocument();
+  });
+
   it("offers move, skip and remove for a pulled-in extra", () => {
     renderSheet(card({ origin: "manual" }));
     expect(screen.getByRole("button", { name: "Move to another day or half" })).toBeInTheDocument();

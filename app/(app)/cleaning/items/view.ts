@@ -4,8 +4,8 @@ import {
   type Half,
   type ItemKind,
 } from "@/app/(app)/cleaning/constants";
-import { cadenceLabel, type MarkupData } from "@/app/(app)/cleaning/logic";
-import type { ItemRow, PhotoRow } from "@/app/(app)/cleaning/queries";
+import { cadenceLabel, NO_IMAGE, type ItemImage, type MarkupData } from "@/app/(app)/cleaning/logic";
+import type { ItemImageSources, ItemRow, PhotoRow } from "@/app/(app)/cleaning/queries";
 import {
   addDays,
   boardWeekStart,
@@ -161,6 +161,10 @@ export function toListRows(
       photoUrl,
       photoMissing: Boolean(photo) && !photoUrl,
       markup: photo ? parseMarkup(photo.markup) : null,
+      // Active only: a draft is still being reviewed and its photo is the
+      // walkthrough shot that created it. A photo row whose URL failed to
+      // sign still counts as having a photo.
+      needsPhoto: item.status === "active" && !photo,
       ...itemDueFields(item, due),
     });
   }
@@ -175,4 +179,76 @@ export function chunk<T>(values: T[], size: number): T[][] {
   const batches: T[][] = [];
   for (let i = 0; i < values.length; i += size) batches.push(values.slice(i, i + size));
   return batches;
+}
+
+/** The assignment columns the fallback photo rule reads. */
+export interface AcceptedCleanRow {
+  item_id: string;
+  photo_path: string | null;
+  completed_at: string | null;
+  status: string;
+  rejected_at: string | null;
+}
+
+/**
+ * The newest ACCEPTED after-photo per item: a clean marked done, not rejected,
+ * with a stored photo and a completion time. "Checked, not needed" shots are
+ * skipped (they show a spot that needed nothing) and so are rejected ones (a
+ * planner already said that clean was not good). The rules are rechecked here
+ * even though the query filters the same way, so a loosened query cannot
+ * quietly change what staff see.
+ */
+export function latestAcceptedPhotos(rows: AcceptedCleanRow[]): Map<string, string> {
+  const newest = new Map<string, { path: string; at: string }>();
+  for (const row of rows) {
+    if (row.status !== "done" || row.rejected_at !== null || !row.photo_path || !row.completed_at) continue;
+    const current = newest.get(row.item_id);
+    if (!current || row.completed_at > current.at) newest.set(row.item_id, { path: row.photo_path, at: row.completed_at });
+  }
+  return new Map([...newest].map(([itemId, { path }]) => [itemId, path]));
+}
+
+/** Every storage path the item pictures need, for the page's one signPhotoUrls call. */
+export function imagePaths(sources: ItemImageSources): string[] {
+  return [
+    ...new Set([...[...sources.reference.values()].map((p) => p.storage_path), ...sources.fallback.values()]),
+  ];
+}
+
+/**
+ * Each item's picture: its reference photo if it has one, else its last
+ * accepted clean labelled as such, else nothing. A reference whose URL did not
+ * sign reads "unavailable" rather than swapping in a different photo, so the
+ * label never lies about what the picture is.
+ */
+export function buildItemImages(
+  itemIds: string[],
+  sources: ItemImageSources,
+  signedUrls: ReadonlyMap<string, string>,
+): Map<string, ItemImage> {
+  const images = new Map<string, ItemImage>();
+  for (const itemId of itemIds) {
+    const reference = sources.reference.get(itemId);
+    if (reference) {
+      const url = signedUrls.get(reference.storage_path);
+      images.set(
+        itemId,
+        url
+          ? { image: { url, markup: parseMarkup(reference.markup), kind: "reference" }, unavailable: false }
+          : { image: null, unavailable: true },
+      );
+      continue;
+    }
+    const path = sources.fallback.get(itemId);
+    if (path) {
+      const url = signedUrls.get(path);
+      images.set(
+        itemId,
+        url ? { image: { url, markup: null, kind: "last_clean" }, unavailable: false } : { image: null, unavailable: true },
+      );
+      continue;
+    }
+    images.set(itemId, NO_IMAGE);
+  }
+  return images;
 }

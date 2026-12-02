@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn(), push: vi.fn() }) }));
@@ -27,6 +27,7 @@ function card(over: Partial<TodayCard> = {}): TodayCard {
     detailText: null,
     photoUrl: null,
     photoMissing: false,
+    reference: { image: null, unavailable: false },
     rejectedText: null,
     canReject: false,
     ...over,
@@ -179,5 +180,60 @@ describe("TodayLater", () => {
     expect(screen.getByText("AM")).toBeInTheDocument();
     expect(screen.getByText("PM")).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: /^Done/ })).toHaveLength(2);
+  });
+});
+
+describe("TodayCardRow pictures", () => {
+  const REF = { image: { url: "https://signed.example/ref.jpg", markup: null, kind: "reference" as const }, unavailable: false };
+  const LAST = { image: { url: "https://signed.example/last.jpg", markup: null, kind: "last_clean" as const }, unavailable: false };
+
+  it("shows the reference thumbnail with its caption on a planned clean", () => {
+    inList(<TodayCardRow card={card({ reference: REF })} interactive />);
+    expect(screen.getByRole("button", { name: "Open the reference photo of Mop sink" })).toBeInTheDocument();
+    expect(screen.getByText("Reference")).toBeInTheDocument();
+    expect(screen.queryByText("After")).toBeNull();
+  });
+
+  it("opens the photo full size when the thumbnail is tapped", () => {
+    inList(<TodayCardRow card={card({ reference: REF })} interactive />);
+    fireEvent.click(screen.getByRole("button", { name: "Open the reference photo of Mop sink" }));
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "Reference photo of Mop sink" })).toHaveAttribute(
+      "src",
+      "https://signed.example/ref.jpg",
+    );
+  });
+
+  it("keeps both pictures on a done clean and labels which is which", () => {
+    inList(
+      <TodayCardRow
+        card={card({ status: "done", statusText: "Done, 3:42 PM", statusTone: "success", photoUrl: "https://signed.example/a.jpg", reference: REF })}
+        interactive
+      />,
+    );
+    expect(screen.getByText("Reference")).toBeInTheDocument();
+    expect(screen.getByText("After")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open the photo of Mop sink" })).toBeInTheDocument();
+  });
+
+  it("labels a fallback picture 'Last clean' and says it is not the reference", () => {
+    inList(<TodayCardRow card={card({ reference: LAST })} interactive />);
+    expect(screen.getByText("Last clean")).toBeInTheDocument();
+    expect(screen.queryByText("Reference")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Open the last clean photo of Mop sink" }));
+    expect(screen.getByText(/not the standard/)).toBeInTheDocument();
+  });
+
+  it("shows no picture column for an item with no photo at all", () => {
+    inList(<TodayCardRow card={card()} interactive />);
+    expect(screen.queryByText("Reference")).toBeNull();
+    expect(screen.queryByText("Last clean")).toBeNull();
+    expect(screen.queryByText("Photo unavailable")).toBeNull();
+    expect(screen.getByText("Mop sink")).toBeInTheDocument();
+  });
+
+  it("says so when the reference link did not come back", () => {
+    inList(<TodayCardRow card={card({ reference: { image: null, unavailable: true } })} interactive />);
+    expect(screen.getByText("Photo unavailable")).toBeInTheDocument();
   });
 });

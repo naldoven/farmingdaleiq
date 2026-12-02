@@ -133,6 +133,11 @@ export function WalkthroughDetailsSheet({
               <p className="text-[14px] text-muted-ink">
                 Adds this photo to an item already on the master list, like a constant from the paper sheet.
               </p>
+              {form.existingItemName ? (
+                <p className="rounded-lg bg-secondary px-3 py-2 text-[14px] font-semibold text-ink">
+                  Photo goes to: {form.existingItemName}
+                </p>
+              ) : null}
               <label className="flex items-center gap-2 rounded-lg border border-line bg-card px-3">
                 <Search className="h-4 w-4 text-muted-ink" aria-hidden />
                 <span className="sr-only">Search items</span>
