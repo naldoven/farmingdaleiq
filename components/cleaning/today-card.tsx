@@ -157,16 +157,22 @@ export function TodaySection({
   title,
   cards,
   interactive,
+  owner,
 }: {
   title: string;
   cards: TodayCard[];
   interactive: boolean;
+  /** "Owner: Maria", whoever a miss on this shift counts against. Omitted when nobody is set. */
+  owner?: string | null;
 }) {
   const progress = progressText(cards);
   return (
     <section aria-label={title} className="flex flex-col gap-2">
       <div className="flex items-baseline justify-between gap-3">
-        <h2 className="text-[22px] font-bold leading-tight text-ink">{title}</h2>
+        <div className="flex min-w-0 flex-wrap items-baseline gap-x-3">
+          <h2 className="text-[22px] font-bold leading-tight text-ink">{title}</h2>
+          {owner ? <span className="break-words text-[14px] font-medium text-muted-ink">{owner}</span> : null}
+        </div>
         {progress ? <span className="text-[14px] font-medium text-muted-ink">{progress}</span> : null}
       </div>
       {cards.length === 0 ? (

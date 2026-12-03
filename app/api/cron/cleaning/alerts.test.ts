@@ -169,7 +169,7 @@ describe("queueDailySummary", () => {
     const events = callsOf("app_events", "insert")[0]!.payload as { event_key: string; payload: Record<string, unknown> }[];
     expect(events[0]!.payload).toMatchObject({
       title: "Cleaning, Front of house, Mon Oct 26",
-      message: "0 of 1 done. 1 missed, 1 carried over. Missed: Lobby glass (Dining room, AM). 1 of them had no Setup leader posted.",
+      message: "0 of 1 done. 1 missed, 1 carried over. Missed: Lobby glass (Dining room, AM). 1 of them had no owner set.",
       side: "foh",
     });
     expect(events[0]!.payload.message).not.toContain("Mop sink");

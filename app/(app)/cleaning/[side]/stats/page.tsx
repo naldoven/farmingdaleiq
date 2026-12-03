@@ -7,12 +7,13 @@ import {
   loadItems,
   loadLastDone,
   loadSetupOwners,
+  loadShiftOwners,
   loadStoreClock,
   loadZones,
 } from "@/app/(app)/cleaning/queries";
 import { resolveSide } from "@/app/(app)/cleaning/side-route";
 import { itemSideIndex, itemsOnSide, rowsForItemSide, zonesOnSide, type Side } from "@/app/(app)/cleaning/sides";
-import { leaderStats, monthLabel, mostOverdue, trendPoints, zoneStats, type TrendPoint } from "@/app/(app)/cleaning/stats";
+import { leaderStats, mergeShiftOwners, monthLabel, mostOverdue, trendPoints, zoneStats, type TrendPoint } from "@/app/(app)/cleaning/stats";
 import {
   areaRows,
   emptyMonthText,
@@ -101,26 +102,30 @@ export default async function CleaningStatsPage({
   // Null when nothing in the month has closed yet; no query is made for it.
   const range = scoredRange(month, clock.today);
 
-  const [trend, allZones, allItems, lastDone, monthRows, setupOwners, laterCarries] = await Promise.all([
+  const [trend, allZones, allItems, lastDone, monthRows, setupPosted, shiftOwners, laterCarries] = await Promise.all([
     loadTrend(supabase, side),
     loadZones(supabase),
     // Every status: a retired item can still own cleans from earlier in the month.
     loadItems(supabase, ["draft", "active", "retired"]),
     loadLastDone(supabase, clock.timeZone),
     range ? loadAssignmentsBetween(supabase, range.from, range.to) : Promise.resolve([]),
-    range ? loadSetupOwners(supabase, range.from, range.to) : Promise.resolve(new Map<string, string>()),
+    range ? loadSetupOwners(supabase, range.from, range.to) : Promise.resolve(new Map<string, string | null>()),
+    loadShiftOwners(supabase),
     range ? loadCarriesAfter(supabase, range.to) : Promise.resolve([]),
   ]);
 
   // Filter by side BEFORE any figure is worked out: leaders, areas and the
   // overdue list all start from this side's rows, so none of them can mix in
-  // the other side. (The miss owner is still the Setup's shift leader for both
-  // sides; see docs/CLEANING-PLAN.md "Open: miss owner".)
+  // the other side. Credit follows the same split: this side's owner grid,
+  // else the posted Setup's leader (docs/CLEANING-PLAN.md "Miss owner").
   const zones = zonesOnSide(allZones, side);
   const items = itemsOnSide(allItems, allZones, side);
   const assignmentRows = rowsForItemSide(monthRows, itemSideIndex(allItems, allZones), side);
 
   const rows = toStatRows(assignmentRows);
+  const setupOwners = range
+    ? mergeShiftOwners(range.from, range.to, shiftOwners[side], setupPosted)
+    : new Map<string, string | null>();
   const names = await loadNames(supabase, leaderIds(rows, setupOwners));
   const { leaders, unowned } = leaderStats(rows, setupOwners, names, clock.timeZone, laterCarries);
 

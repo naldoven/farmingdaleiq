@@ -2,11 +2,12 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { saveSlotCaps, setZoneActive, addCoordinator, removeCoordinator, refresh } = vi.hoisted(() => ({
+const { saveSlotCaps, setZoneActive, addCoordinator, removeCoordinator, setShiftOwner, refresh } = vi.hoisted(() => ({
   saveSlotCaps: vi.fn(),
   setZoneActive: vi.fn(),
   addCoordinator: vi.fn(),
   removeCoordinator: vi.fn(),
+  setShiftOwner: vi.fn(),
   refresh: vi.fn(),
 }));
 
@@ -15,19 +16,21 @@ vi.mock("@/app/(app)/cleaning/settings-actions", () => ({
   setZoneActive,
   addCoordinator,
   removeCoordinator,
+  setShiftOwner,
 }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh }) }));
 
-import { buildCapsGrid } from "@/app/(app)/cleaning/settings-view";
+import { buildCapsGrid, buildOwnerGrid, type ProfileLike } from "@/app/(app)/cleaning/settings-view";
 import { SettingsCapsGrid } from "@/components/cleaning/settings-caps-grid";
 import { SettingsCoordinators } from "@/components/cleaning/settings-coordinators";
+import { SettingsOwners } from "@/components/cleaning/settings-owners";
 import { SettingsZones, type SettingsZone } from "@/components/cleaning/settings-zones";
 
 const OK = { ok: true, data: undefined };
 
 beforeEach(() => {
-  for (const mock of [saveSlotCaps, setZoneActive, addCoordinator, removeCoordinator, refresh]) mock.mockReset();
-  for (const mock of [saveSlotCaps, setZoneActive, addCoordinator, removeCoordinator]) mock.mockResolvedValue(OK);
+  for (const mock of [saveSlotCaps, setZoneActive, addCoordinator, removeCoordinator, setShiftOwner, refresh]) mock.mockReset();
+  for (const mock of [saveSlotCaps, setZoneActive, addCoordinator, removeCoordinator, setShiftOwner]) mock.mockResolvedValue(OK);
 });
 afterEach(cleanup);
 
@@ -216,5 +219,78 @@ describe("SettingsCoordinators for a tag-only coordinator", () => {
     expect(screen.queryByLabelText("Add a coordinator")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /remove/i })).not.toBeInTheDocument();
     expect(screen.getByText(/Only a Location Manager or Director/)).toBeInTheDocument();
+  });
+});
+
+describe("SettingsOwners", () => {
+  const profiles: ProfileLike[] = [
+    { id: "u-ana", name: "Ana Ruiz", active: true, role_id: "r-lead" },
+    { id: "u-ben", name: "Ben Cole", active: true, role_id: "r-lead" },
+    { id: "u-gone", name: "Gus Old", active: false, role_id: "r-lead" },
+  ];
+  const roles = [{ id: "r-lead", name: "Team Leader", rank: 6 }];
+  const options = [
+    { id: "u-ana", name: "Ana Ruiz", roleName: "Team Leader" },
+    { id: "u-ben", name: "Ben Cole", roleName: "Team Leader" },
+  ];
+
+  it("with an empty grid shows twelve pickers all on Nobody, and explains the rule", () => {
+    render(<SettingsOwners rows={buildOwnerGrid(new Map(), options, [], roles)} canEdit side="foh" />);
+    expect(screen.getByText(/counted against the person set here for front of house/)).toBeInTheDocument();
+    expect(screen.getByText(/records "no owner"/)).toBeInTheDocument();
+    const pickers = screen.getAllByRole("combobox");
+    expect(pickers).toHaveLength(12);
+    for (const picker of pickers) expect(picker).toHaveValue("");
+  });
+
+  it("saves one slot on pick and refreshes", async () => {
+    render(<SettingsOwners rows={buildOwnerGrid(new Map(), options, [], roles)} canEdit side="foh" />);
+    fireEvent.change(screen.getByRole("combobox", { name: "PM on Wednesday" }), { target: { value: "u-ben" } });
+    await waitFor(() =>
+      expect(setShiftOwner).toHaveBeenCalledWith({ side: "foh", weekday: 3, half: "pm", userId: "u-ben" }),
+    );
+    await waitFor(() => expect(refresh).toHaveBeenCalled());
+    expect(screen.getByRole("combobox", { name: "PM on Wednesday" })).toHaveValue("u-ben");
+  });
+
+  it("clears a slot by sending null for Nobody", async () => {
+    render(<SettingsOwners rows={buildOwnerGrid(new Map([["1|am", "u-ana"]]), options, profiles, roles)} canEdit side="boh" />);
+    const picker = screen.getByRole("combobox", { name: "AM on Monday" });
+    expect(picker).toHaveValue("u-ana");
+    fireEvent.change(picker, { target: { value: "" } });
+    await waitFor(() =>
+      expect(setShiftOwner).toHaveBeenCalledWith({ side: "boh", weekday: 1, half: "am", userId: null }),
+    );
+  });
+
+  it("puts a refused save back and says why", async () => {
+    setShiftOwner.mockResolvedValue({ ok: false, error: "You don't have permission to do this." });
+    render(<SettingsOwners rows={buildOwnerGrid(new Map(), options, [], roles)} canEdit side="boh" />);
+    const picker = screen.getByRole("combobox", { name: "AM on Friday" });
+    fireEvent.change(picker, { target: { value: "u-ana" } });
+    expect(await screen.findByRole("alert")).toHaveTextContent("You don't have permission");
+    expect(picker).toHaveValue("");
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it("shows a deactivated owner by name and lets the manager clear them", async () => {
+    render(<SettingsOwners rows={buildOwnerGrid(new Map([["2|pm", "u-gone"]]), options, profiles, roles)} canEdit side="boh" />);
+    const picker = screen.getByRole("combobox", { name: "PM on Tuesday" });
+    expect(picker).toHaveValue("u-gone");
+    expect(within(picker).getByRole("option", { name: "Gus Old (inactive)" })).toBeInTheDocument();
+    fireEvent.change(picker, { target: { value: "" } });
+    await waitFor(() => expect(setShiftOwner).toHaveBeenCalledWith(expect.objectContaining({ weekday: 2, userId: null })));
+  });
+
+  it("is read only for someone without the key: names, no pickers, no writes", () => {
+    render(
+      <SettingsOwners rows={buildOwnerGrid(new Map([["1|am", "u-ana"], ["2|pm", "u-gone"]]), [], profiles, roles)} canEdit={false} side="boh" />,
+    );
+    expect(screen.queryAllByRole("combobox")).toHaveLength(0);
+    expect(screen.getByText("Ana Ruiz")).toBeInTheDocument();
+    expect(screen.getByText("Gus Old")).toBeInTheDocument();
+    expect(screen.getByText("Inactive")).toBeInTheDocument();
+    expect(screen.getByText(/Only a Location Manager or Director can change who owns a shift/)).toBeInTheDocument();
+    expect(setShiftOwner).not.toHaveBeenCalled();
   });
 });

@@ -132,14 +132,15 @@ below describes observed behavior we intend to reproduce.
 - **Today**: leaders see the day's AM and PM cleans and complete each with one photo
   (or "checked, not needed" for if-needed items). A planner can reject a photo with a
   note, which reopens the clean as a redo on the next shift. Cleans still open after
-  their day become misses, owned by that day's Morning or Closing Setup leader when a
-  Setup was posted, and carry over once to the next open day (Saturday to Monday).
+  their day become misses, owned by that side's shift owner for the weekday and half
+  (set in Cleaning settings; else the posted Setup's shift leader; else no owner), and
+  carry over once to the next open day (Saturday to Monday).
 - **Print**: the week in the paper sheet's layout, Mon to Sat by AM and PM, for the side
   in the path (`/cleaning/<side>/week/print`).
 - **Alerts**: all of these go out once per side, with the side in the title ("Cleaning,
   Front of house, Mon Oct 26") and links to that side's screens. Each morning from 6am
   #cleaning gets yesterday's done, missed and carried-over counts with the missed items
-  (item and area names only, never people; misses with no posted Setup leader are
+  (item and area names only, never people; misses with no owner set are
   counted), and that side's coordinators get an in-app notice when something was missed.
   Monday from 6am, #cleaning gets a "week is live" post listing the rotating cleans.
   Saturday from 10am that side's coordinators get a "plan next week" reminder. With
@@ -152,10 +153,10 @@ below describes observed behavior we intend to reproduce.
   the photo, naming the area, never the person. A planner can turn a find into a
   master-list item; the find's photo becomes the item's reference photo.
 - **Metrics** (`/cleaning/<side>/stats`, `cleaning.view_reports`): by month, for that
-  side only, each shift leader's on-time %, misses and carry-overs (credited from the
-  posted Morning and Closing Setups, listed by name, not ranked), each area's on-time %,
-  the most overdue rotating cleans, and the side's weekly trend. Who owns a miss is still
-  the Setup's shift leader for both sides (open: per-side owner). Every team member sees
+  side only, each shift leader's on-time %, misses and carry-overs (credited to that
+  shift's owner, else the posted Setup's leader, listed by name, not ranked), each area's on-time %,
+  the most overdue rotating cleans, and the side's weekly trend. A miss belongs
+  to the owner the day-end close stamped on it. Every team member sees
   the whole store's on-time % on Home; nothing else.
 
 ### Waste
@@ -623,6 +624,7 @@ Guest Recovery:
 - `guest_recovery_sends.kind` also allows `switch` (a Spotlight guest moved to the normal message, once)
 - `guest_sms_optouts` (phone, opted_out_at): numbers the carrier reported as opted out; never texted again
 - `cleaning_slot_caps` (side: foh|boh, weekday 1-6, half: am|pm, max_variables, default 2): primary key (side, weekday, half), one grid per side
+- `cleaning_shift_owners` (side: foh|boh, weekday 1-6, half: am|pm, user_id, set_by, set_at): primary key (side, weekday, half), who owns that side's cleans on that shift; no row means nobody set; read by any leader or planner, written only with the role-level `cleaning.plan` key
 - `cleaning_weeks` (id, week_start unique Monday, build_started_at, built_at, published_at)
 - `cleaning_assignments` (id, week_start, item_id, date, half: am|pm, origin: constant|auto|manual|carry_over|redo, carried_from_id, status: planned|done|not_needed|skipped|missed, skip_reason, owner_user_id, completed_by, completed_at, photo_path, rejected_by, rejected_at, reject_note): unique (item_id, date, half)
 - View `cleaning_item_last_done` (item_id, last_done_at): last counted clean, never stored

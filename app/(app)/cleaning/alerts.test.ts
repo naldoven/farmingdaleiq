@@ -80,7 +80,7 @@ describe("buildDailySummary", () => {
     expect(summary.message).toBe("1 of 1 done. 1 sent back for a redo. 1 skipped. Nothing missed.");
   });
 
-  it("calls out misses no Setup leader owned, as a count only", () => {
+  it("calls out misses nobody owned, as a count only", () => {
     const summary = buildDailySummary({
       side: "boh",
       date: MON,
@@ -88,7 +88,7 @@ describe("buildDailySummary", () => {
       carriedOver: 2,
     })!;
     expect(summary.counts.noOwner).toBe(1);
-    expect(summary.message.endsWith("1 of them had no Setup leader posted.")).toBe(true);
+    expect(summary.message.endsWith("1 of them had no owner set.")).toBe(true);
   });
 
   it("caps a long missed list so the post stays readable", () => {
@@ -138,7 +138,7 @@ describe("buildMissesNotice", () => {
       carriedOver: 1,
     })!;
     expect(buildMissesNotice(summary)?.body).toBe(
-      "Mop sink (Dish to door, PM). 1 carried over to the next open day. 1 had no Setup leader posted.",
+      "Mop sink (Dish to door, PM). 1 carried over to the next open day. 1 had no owner set.",
     );
   });
 });

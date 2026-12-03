@@ -8,6 +8,8 @@ import {
   longDateLabel,
   missingSourceIds,
   progressText,
+  shiftOwnerIds,
+  shiftOwnerLabels,
   shortDateLabel,
   visibleAssignments,
   weekdayShort,
@@ -449,5 +451,47 @@ describe("item pictures on cards", () => {
     const open = row("a", { date: "2026-10-27" });
     const view = buildTodayView(input([], [item("a")], { stillOpen: [open], images: new Map([["a", image]]) }));
     expect(view.stillOpen[0]!.reference).toEqual(image);
+  });
+});
+
+describe("shiftOwnerLabels", () => {
+  // 2026-10-28 is a Wednesday (3), 2026-10-25 a Sunday.
+  const grid = new Map([
+    ["3|am", "u-maria"],
+    ["3|pm", "u-ben"],
+    ["1|am", "u-monday"],
+  ]);
+  const names = new Map([
+    ["u-maria", "Maria"],
+    ["u-ben", "Ben"],
+    ["u-monday", "Mo"],
+  ]);
+
+  it("reads the focus day's weekday and half from this side's grid", () => {
+    expect(shiftOwnerLabels(grid, WED, names)).toEqual({ am: "Owner: Maria", pm: "Owner: Ben" });
+  });
+
+  it("shows nothing for an empty slot", () => {
+    expect(shiftOwnerLabels(new Map([["3|am", "u-maria"]]), WED, names)).toEqual({ am: "Owner: Maria", pm: null });
+    expect(shiftOwnerLabels(new Map(), WED, names)).toEqual({ am: null, pm: null });
+  });
+
+  it("says Former team member when the owner's name did not load, rather than hiding the owner", () => {
+    expect(shiftOwnerLabels(grid, WED, new Map())).toEqual({
+      am: "Owner: Former team member",
+      pm: "Owner: Former team member",
+    });
+  });
+
+  it("on a Sunday preview reads Monday's slot, since the focus day is Monday", () => {
+    const focus = focusDate(SUN);
+    expect(focus).toBe(MON);
+    expect(shiftOwnerLabels(grid, focus, names)).toEqual({ am: "Owner: Mo", pm: null });
+  });
+
+  it("lists the distinct owner ids to look up for the focus day only", () => {
+    expect(shiftOwnerIds(grid, WED).sort()).toEqual(["u-ben", "u-maria"]);
+    expect(shiftOwnerIds(new Map([["3|am", "x"], ["3|pm", "x"]]), WED)).toEqual(["x"]);
+    expect(shiftOwnerIds(new Map(), WED)).toEqual([]);
   });
 });
