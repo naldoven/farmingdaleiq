@@ -340,6 +340,39 @@ export function buildTodayView(input: TodayViewInput): TodayView {
   };
 }
 
+/** The owner line beside each half's title; null when the slot is empty. */
+export interface ShiftOwnerLabels {
+  am: string | null;
+  pm: string | null;
+}
+
+/**
+ * "Owner: Maria" for the focus day's AM and PM, from ONE side's owner grid
+ * ("weekday|half" to profile id). An empty slot is null and shows nothing. An
+ * owner whose name did not load shows as "Former team member", like Stats,
+ * rather than hiding that someone is on the hook. The weekday comes from the
+ * store-local focus date (Sunday never reaches here: focusDate rolls it to
+ * Monday), never the server clock.
+ */
+export function shiftOwnerLabels(
+  grid: ReadonlyMap<string, string>,
+  focus: string,
+  names: ReadonlyMap<string, string>,
+): ShiftOwnerLabels {
+  const weekday = isoWeekday(focus);
+  const label = (half: "am" | "pm") => {
+    const id = grid.get(`${weekday}|${half}`);
+    return id ? `Owner: ${names.get(id) ?? "Former team member"}` : null;
+  };
+  return { am: label("am"), pm: label("pm") };
+}
+
+/** The owner ids to look up names for on the focus day. */
+export function shiftOwnerIds(grid: ReadonlyMap<string, string>, focus: string): string[] {
+  const weekday = isoWeekday(focus);
+  return [...new Set([grid.get(`${weekday}|am`), grid.get(`${weekday}|pm`)].filter((id): id is string => Boolean(id)))];
+}
+
 /**
  * "2 of 5 done" for a section. Skipped cleans are not owed today and a
  * rejected one has a redo of its own on a later shift, so neither counts.

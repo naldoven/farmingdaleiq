@@ -170,3 +170,84 @@ export function coordinatorRows(
     })
     .sort(byName);
 }
+
+// Shift owners ---------------------------------------------------------------------
+
+/** The empty choice in an owner picker. The select value for it is "". */
+export const NOBODY_LABEL = "Nobody";
+
+export interface OwnerChoice {
+  /** Profile id, or "" for Nobody. */
+  value: string;
+  label: string;
+}
+
+export interface OwnerSlotView {
+  /** The saved owner's profile id; null when the slot is empty. */
+  userId: string | null;
+  /** The saved owner's name, for the read-only view. Null when the slot is empty. */
+  name: string | null;
+  /** The saved owner is deactivated or no longer a leader. Still shown, and still clearable. */
+  stale: boolean;
+  /** Nobody first, then eligible people A to Z. A stale owner is added so the select can show them. */
+  choices: OwnerChoice[];
+}
+
+export interface OwnerGridRow {
+  /** 1 = Monday .. 6 = Saturday, the same numbering as the table and isoWeekday. */
+  weekday: number;
+  short: string;
+  name: string;
+  am: OwnerSlotView;
+  pm: OwnerSlotView;
+}
+
+function ownerSlot(
+  userId: string | undefined,
+  options: CoordinatorOption[],
+  profileById: ReadonlyMap<string, ProfileLike>,
+  rankByRole: ReadonlyMap<string, number | null>,
+): OwnerSlotView {
+  const base: OwnerChoice[] = [
+    { value: "", label: NOBODY_LABEL },
+    ...options.map((option) => ({ value: option.id, label: `${option.name} (${option.roleName})` })),
+  ];
+  if (!userId) return { userId: null, name: null, stale: false, choices: base };
+
+  const profile = profileById.get(userId);
+  const name = profile?.name ?? "Unknown person";
+  // Eligibility comes from the profile itself, not from the picker list, so a
+  // viewer with no picker options does not see every owner marked inactive.
+  const eligible = Boolean(profile && isCoordinatorEligible(profile.active, profile.role_id ? rankByRole.get(profile.role_id) : null));
+  if (options.some((option) => option.id === userId)) return { userId, name, stale: false, choices: base };
+
+  // Not in the picker list: deactivated, demoted, or a profile that could not
+  // be read. Show them anyway, or the select would claim "Nobody" while the
+  // database still holds them as the owner.
+  const reason = profile && profile.active ? "no longer a leader" : "inactive";
+  const label = eligible ? name : `${name} (${reason})`;
+  return { userId, name, stale: !eligible, choices: [base[0]!, { value: userId, label }, ...base.slice(1)] };
+}
+
+/**
+ * Mon to Sat rows for one side from loadShiftOwners' "weekday|half" map.
+ * `options` is the eligible list (coordinatorOptions with nobody excluded);
+ * pass [] for a viewer who cannot edit, who only needs names. `ownerProfiles`
+ * must include every saved owner in any state, and `roles` the role ranks.
+ */
+export function buildOwnerGrid(
+  owners: ReadonlyMap<string, string>,
+  options: CoordinatorOption[],
+  ownerProfiles: ProfileLike[],
+  roles: RoleLike[],
+): OwnerGridRow[] {
+  const profileById = new Map(ownerProfiles.map((profile) => [profile.id, profile]));
+  const rankByRole = new Map(roles.map((role) => [role.id, role.rank]));
+  return STORE_WEEKDAYS.map(({ value, short }) => ({
+    weekday: value,
+    short,
+    name: DAY_NAMES[value] ?? short,
+    am: ownerSlot(owners.get(`${value}|am`), options, profileById, rankByRole),
+    pm: ownerSlot(owners.get(`${value}|pm`), options, profileById, rankByRole),
+  }));
+}

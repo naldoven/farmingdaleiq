@@ -4,7 +4,9 @@ import {
   CAP_MAX,
   COORDINATOR_MAX_RANK,
   MISSING_CAP,
+  NOBODY_LABEL,
   buildCapsGrid,
+  buildOwnerGrid,
   capsEqual,
   clampCap,
   coordinatorOptions,
@@ -186,5 +188,72 @@ describe("coordinatorRows", () => {
   it("still lists a tag whose profile could not be read, so it can be removed", () => {
     const [row] = coordinatorRows([{ user_id: "gone" }], [], ROLES);
     expect(row).toEqual({ userId: "gone", name: "Unknown person", roleName: "No role", active: false });
+  });
+});
+
+describe("buildOwnerGrid", () => {
+  const roles: RoleLike[] = [{ id: "r-lead", name: "Team Leader", rank: 6 }];
+  const profiles: ProfileLike[] = [
+    { id: "u-ana", name: "Ana Ruiz", active: true, role_id: "r-lead" },
+    { id: "u-ben", name: "Ben Cole", active: true, role_id: "r-lead" },
+    { id: "u-gone", name: "Gus Old", active: false, role_id: "r-lead" },
+  ];
+  const options = coordinatorOptions(profiles, roles, new Set());
+
+  it("gives six rows, Monday to Saturday, AM and PM each, all empty on an empty grid", () => {
+    const grid = buildOwnerGrid(new Map(), options, [], roles);
+    expect(grid.map((row) => row.short)).toEqual(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]);
+    expect(grid.map((row) => row.weekday)).toEqual([1, 2, 3, 4, 5, 6]);
+    for (const row of grid) {
+      expect(row.am).toMatchObject({ userId: null, name: null, stale: false });
+      expect(row.pm).toMatchObject({ userId: null, name: null, stale: false });
+    }
+  });
+
+  it("offers Nobody first, then eligible people A to Z with their role", () => {
+    const [monday] = buildOwnerGrid(new Map(), options, [], roles);
+    expect(monday!.am.choices).toEqual([
+      { value: "", label: NOBODY_LABEL },
+      { value: "u-ana", label: "Ana Ruiz (Team Leader)" },
+      { value: "u-ben", label: "Ben Cole (Team Leader)" },
+    ]);
+  });
+
+  it("puts each saved owner in the right weekday and half", () => {
+    const grid = buildOwnerGrid(
+      new Map([
+        ["1|am", "u-ana"],
+        ["3|pm", "u-ben"],
+      ]),
+      options,
+      profiles,
+      roles,
+    );
+    expect(grid[0]!.am).toMatchObject({ userId: "u-ana", name: "Ana Ruiz", stale: false });
+    expect(grid[0]!.pm.userId).toBeNull();
+    expect(grid[2]!.pm).toMatchObject({ userId: "u-ben", name: "Ben Cole" });
+  });
+
+  it("keeps a deactivated owner visible, marked inactive, and still clearable", () => {
+    const grid = buildOwnerGrid(new Map([["2|am", "u-gone"]]), options, profiles, roles);
+    const slot = grid[1]!.am;
+    expect(slot).toMatchObject({ userId: "u-gone", name: "Gus Old", stale: true });
+    expect(slot.choices.map((c) => c.label)).toContain("Gus Old (inactive)");
+    expect(slot.choices[0]).toEqual({ value: "", label: NOBODY_LABEL });
+  });
+
+  it("names an owner whose profile could not be read, and shows names with no picker options for a viewer", () => {
+    const grid = buildOwnerGrid(new Map([["4|pm", "u-missing"]]), [], [], roles);
+    expect(grid[3]!.pm).toMatchObject({ userId: "u-missing", name: "Unknown person", stale: true });
+    // A viewer gets no picker options; an active leader must still not read as stale.
+    const readOnly = buildOwnerGrid(new Map([["1|am", "u-ana"]]), [], profiles, roles);
+    expect(readOnly[0]!.am).toMatchObject({ name: "Ana Ruiz", stale: false });
+  });
+
+  it("marks an active owner who is no longer a leader differently from a deactivated one", () => {
+    const demoted: ProfileLike[] = [{ id: "u-dem", name: "Dee Demoted", active: true, role_id: "r-lead" }];
+    const slot = buildOwnerGrid(new Map([["1|am", "u-dem"]]), [], demoted, [{ id: "r-lead", name: "Team Leader", rank: 9 }])[0]!.am;
+    expect(slot.stale).toBe(true);
+    expect(slot.choices.map((c) => c.label)).toContain("Dee Demoted (no longer a leader)");
   });
 });

@@ -4,14 +4,15 @@ import { SectionCard } from "@/components/mobile";
 
 /**
  * Shift leaders for the month, in name order with no rank, medals or "best":
- * the plan keeps v1 free of competition. The leader on a day's Morning Setup
- * owns its AM cleans and the Closing Setup leader owns the PM ones.
+ * the plan keeps v1 free of competition. Each shift's owner is set in Cleaning
+ * settings; where none is set, the leader on that day's posted Setup stands in.
  */
 export function StatsLeaders({ leaders, unowned }: { leaders: LeaderRowView[]; unowned: UnownedView | null }) {
   return (
     <SectionCard title="Shift leaders" flush>
       <p className="px-4 pb-3 text-[13px] text-muted-ink">
-        Each clean counts for the leader on that day&apos;s Morning (AM) or Closing (PM) Setup.
+        Each clean counts for the owner of that shift, as set in Cleaning settings. Where no owner is set, it counts
+        for the leader on that day&apos;s posted Setup.
       </p>
       {leaders.length === 0 ? (
         <p className="border-t border-line px-4 py-4 text-[15px] text-muted-ink">
@@ -36,7 +37,7 @@ export function StatsLeaders({ leaders, unowned }: { leaders: LeaderRowView[]; u
       )}
       {unowned ? (
         <div className="flex flex-col gap-2 border-t border-line bg-secondary/40 px-4 py-3">
-          <span className="text-[15px] font-semibold text-ink">No Setup posted</span>
+          <span className="text-[15px] font-semibold text-ink">No owner set</span>
           <StatCells
             cells={[
               { label: "Cleans", value: unowned.owed },
@@ -45,7 +46,7 @@ export function StatsLeaders({ leaders, unowned }: { leaders: LeaderRowView[]; u
             ]}
           />
           <p className="text-[13px] text-muted-ink">
-            Cleans on days without a posted Morning or Closing Setup cannot be credited to a leader.
+            Cleans on shifts with no owner set and no posted Setup cannot be credited to a leader.
           </p>
         </div>
       ) : null}

@@ -24,6 +24,7 @@ import {
   addCoordinator,
   removeCoordinator,
   saveSlotCaps,
+  setShiftOwner,
   setZoneActive,
 } from "@/app/(app)/cleaning/settings-actions";
 
@@ -340,5 +341,103 @@ describe("removeCoordinator", () => {
   it("returns the database error instead of throwing", async () => {
     useClient({ canPlan: true, tables: { cleaning_coordinators: { error: { message: "denied" } } } });
     expect(await removeCoordinator({ userId: USER_ID, side: "boh" })).toEqual({ ok: false, error: "denied" });
+  });
+});
+
+describe("setShiftOwner", () => {
+  const leader = {
+    profiles: { data: { active: true, role_id: "role-1" }, error: null },
+    roles: { data: { rank: 6 }, error: null },
+  };
+  const slot = { side: "foh" as const, weekday: 3, half: "pm" as const };
+
+  it("refuses a coordinator who plans only through the tag: zero reads, zero writes", async () => {
+    // The caller passes the coordinator-aware planner check, but lacks the role-level key.
+    mockRequirePermission.mockRejectedValue(new PermissionError("cleaning.plan"));
+    const { from, client } = useClient({ planSides: ["foh"] });
+
+    expect(await setShiftOwner({ ...slot, userId: USER_ID })).toEqual(DENIED);
+    expect(await setShiftOwner({ ...slot, userId: null })).toEqual(DENIED);
+    expect(mockRequirePermission).toHaveBeenCalledWith("cleaning.plan");
+    expect(from).not.toHaveBeenCalled();
+    expect(client.rpc).not.toHaveBeenCalled();
+    expect(mockRevalidate).not.toHaveBeenCalled();
+  });
+
+  it("sets an eligible leader with side, weekday, half and user only, never set_by", async () => {
+    const { builders } = useClient({ tables: { ...leader, cleaning_shift_owners: { error: null } } });
+
+    expect(await setShiftOwner({ ...slot, userId: USER_ID })).toEqual({ ok: true, data: undefined });
+    const [row, options] = builders.cleaning_shift_owners!.upsert!.mock.calls[0]!;
+    expect(row).toEqual({ side: "foh", weekday: 3, half: "pm", user_id: USER_ID });
+    expect(options).toEqual({ onConflict: "side,weekday,half" });
+    expect(builders.cleaning_shift_owners!.delete!).not.toHaveBeenCalled();
+  });
+
+  it("refreshes both sides' settings, Today and stats", async () => {
+    useClient({ tables: { ...leader, cleaning_shift_owners: { error: null } } });
+    await setShiftOwner({ ...slot, userId: USER_ID });
+    for (const sub of ["settings", "stats", ""]) {
+      for (const side of ["boh", "foh"]) {
+        expect(mockRevalidate).toHaveBeenCalledWith(sub ? `/cleaning/${side}/${sub}` : `/cleaning/${side}`);
+      }
+    }
+  });
+
+  it("clears a slot with a delete scoped to that one side, weekday and half", async () => {
+    const { builders } = useClient({ tables: { cleaning_shift_owners: { error: null } } });
+
+    expect(await setShiftOwner({ ...slot, userId: null })).toEqual({ ok: true, data: undefined });
+    const table = builders.cleaning_shift_owners!;
+    expect(table.delete!).toHaveBeenCalled();
+    expect(table.eq!).toHaveBeenCalledWith("side", "foh");
+    expect(table.eq!).toHaveBeenCalledWith("weekday", 3);
+    expect(table.eq!).toHaveBeenCalledWith("half", "pm");
+    expect(table.upsert!).not.toHaveBeenCalled();
+    // Clearing needs no eligibility lookup: a deactivated owner must stay clearable.
+    expect(builders.profiles).toBeUndefined();
+  });
+
+  it("treats the same person twice, and clearing an empty slot, as success", async () => {
+    useClient({ tables: { ...leader, cleaning_shift_owners: { error: null } } });
+    expect((await setShiftOwner({ ...slot, userId: USER_ID })).ok).toBe(true);
+    expect((await setShiftOwner({ ...slot, userId: USER_ID })).ok).toBe(true);
+    expect((await setShiftOwner({ ...slot, userId: null })).ok).toBe(true);
+    expect((await setShiftOwner({ ...slot, userId: null })).ok).toBe(true);
+  });
+
+  it("refuses a team member, an inactive person and an unknown person before any write", async () => {
+    const teamMember = useClient({
+      tables: { profiles: leader.profiles, roles: { data: { rank: 10 }, error: null } },
+    });
+    expect((await setShiftOwner({ ...slot, userId: USER_ID })).ok).toBe(false);
+    expect(teamMember.builders.cleaning_shift_owners).toBeUndefined();
+
+    const inactive = useClient({
+      tables: { profiles: { data: { active: false, role_id: "role-1" }, error: null }, roles: leader.roles },
+    });
+    expect((await setShiftOwner({ ...slot, userId: USER_ID })).ok).toBe(false);
+    expect(inactive.builders.cleaning_shift_owners).toBeUndefined();
+
+    useClient({ tables: { profiles: { data: null, error: null } } });
+    expect(await setShiftOwner({ ...slot, userId: USER_ID })).toEqual({ ok: false, error: "That person was not found." });
+    expect(mockRevalidate).not.toHaveBeenCalled();
+  });
+
+  it("rejects Sunday, a bad half, a bad side and a malformed id before touching a table", async () => {
+    const { from } = useClient({});
+    expect((await setShiftOwner({ ...slot, weekday: 7, userId: USER_ID })).ok).toBe(false);
+    expect((await setShiftOwner({ ...slot, half: "either" as never, userId: USER_ID })).ok).toBe(false);
+    expect((await setShiftOwner({ ...slot, side: "kitchen" as never, userId: USER_ID })).ok).toBe(false);
+    expect((await setShiftOwner({ ...slot, userId: "nope" })).ok).toBe(false);
+    expect(from).not.toHaveBeenCalled();
+  });
+
+  it("returns the database error instead of throwing, and does not refresh", async () => {
+    useClient({ tables: { ...leader, cleaning_shift_owners: { error: { message: "boom" } } } });
+    expect(await setShiftOwner({ ...slot, userId: USER_ID })).toEqual({ ok: false, error: "boom" });
+    useClient({ tables: { cleaning_shift_owners: { error: { message: "nope" } } } });
+    expect(await setShiftOwner({ ...slot, userId: null })).toEqual({ ok: false, error: "nope" });
+    expect(mockRevalidate).not.toHaveBeenCalled();
   });
 });

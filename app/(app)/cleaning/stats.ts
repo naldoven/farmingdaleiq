@@ -1,7 +1,7 @@
 import { storeLocalNow } from "@/app/(app)/checklists/logic";
 import type { ItemKind } from "@/app/(app)/cleaning/constants";
 import { shortDateLabel } from "@/app/(app)/cleaning/today-view";
-import { nextDueDate, type AssignmentStatus, type SlotHalf } from "@/app/(app)/cleaning/week-logic";
+import { addDays, isoWeekday, nextDueDate, type AssignmentStatus, type SlotHalf } from "@/app/(app)/cleaning/week-logic";
 
 /**
  * Cleaning metrics (docs/CLEANING-PLAN.md "Decisions": Metrics): shift-leader
@@ -100,7 +100,46 @@ export function monthLabel(month: string): string {
   return `${MONTHS[m! - 1]} ${y}`;
 }
 
-/** Who a clean counts against: the stamped owner for a miss, else that half's Setup leader. */
+/**
+ * Who led each half-day of one side, from `from` to `to` (store-local dates,
+ * inclusive), as the "date|half" map statOwner and leaderStats read.
+ *
+ * Order: the side's shift-owner grid for that date's weekday and half, else
+ * the posted Setup's shift leader, else no entry (no owner). A Setup posted
+ * with no leader keeps its null so it reads as "no owner" like before, unless
+ * the grid has someone. Sunday never appears: the store is closed and the grid
+ * has no Sunday slot. Weekdays come from the date string, never the server
+ * clock, so the weekday numbering matches the table (1 = Monday).
+ *
+ * `grid` is ONE side's map ("weekday|half" to profile id). Passing the other
+ * side's grid is the way to credit the wrong person, so callers pick it by
+ * side before calling.
+ *
+ * The grid is today's grid applied to the whole range: changing an owner
+ * re-credits earlier done cleans in a month still on screen. Misses are not
+ * affected, because they read only the owner the close stamped.
+ */
+export function mergeShiftOwners(
+  from: string,
+  to: string,
+  grid: ReadonlyMap<string, string>,
+  setupOwners: ReadonlyMap<string, string | null>,
+): Map<string, string | null> {
+  const merged = new Map<string, string | null>();
+  for (let date = from; date <= to; date = addDays(date, 1)) {
+    const weekday = isoWeekday(date);
+    if (weekday === 7) continue;
+    for (const half of ["am", "pm"] as const) {
+      const key = `${date}|${half}`;
+      const owner = grid.get(`${weekday}|${half}`);
+      if (owner) merged.set(key, owner);
+      else if (setupOwners.has(key)) merged.set(key, setupOwners.get(key) ?? null);
+    }
+  }
+  return merged;
+}
+
+/** Who a clean counts against: the stamped owner for a miss, else that half's owner from mergeShiftOwners. */
 export function statOwner(row: StatRow, setupOwners: Map<string, string | null>): string | null {
   if (row.status === "missed") return row.owner_user_id;
   return setupOwners.get(`${row.date}|${row.half}`) ?? null;
@@ -114,15 +153,15 @@ export interface LeaderTally extends Tally {
 }
 
 /**
- * Credits each clean to the leader on that day's Morning (AM) or Closing (PM)
- * Setup (plan "Who does it"). A miss is owned only by whoever the day-end
- * close stamped on it, "no owner" included, so a Setup posted or edited
- * afterwards cannot move the blame (PR #95 review). Cleans on a day with no
- * posted Setup go in their own bucket. Sorted by name, not by score: the
+ * Credits each clean to whoever owned that side's half-day: the shift-owner
+ * grid, else the posted Setup's leader (plan "Miss owner"). A miss is owned
+ * only by whoever the day-end close stamped on it, "no owner" included, so a
+ * grid change or a late Setup cannot move the blame (PR #95 review). Cleans on
+ * a shift with no owner go in their own bucket. Sorted by name, not by score: the
  * plan says no competition in v1.
  *
- * `setupOwners` is keyed "date|half"; a null value is a posted Setup with no
- * leader set. `laterCarries` are carry-overs dated
+ * `setupOwners` is the mergeShiftOwners result, keyed "date|half"; a null
+ * value is a posted Setup with no leader set and nobody in the grid. `laterCarries` are carry-overs dated
  * after the period: a miss on its last day carries into the next one, and
  * without them that miss would not count as carried over.
  */
