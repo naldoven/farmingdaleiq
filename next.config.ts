@@ -35,6 +35,15 @@ const securityHeaders = [
  */
 export const cleaningRedirects = [
   { source: "/cleaning", destination: "/cleaning/boh", permanent: false },
+  // The old print sheet chose its side with ?side=foh. The new page reads the
+  // side from the path, so without this rule an old front of house print
+  // bookmark would quietly print the back of house sheet.
+  {
+    source: "/cleaning/week/print",
+    has: [{ type: "query" as const, key: "side", value: "foh" }],
+    destination: "/cleaning/foh/week/print",
+    permanent: false,
+  },
   {
     source: "/cleaning/:section(week|items|finds|stats|settings|walkthrough)/:rest*",
     destination: "/cleaning/boh/:section/:rest*",

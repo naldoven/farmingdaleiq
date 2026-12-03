@@ -215,6 +215,13 @@ describe("buildWeekNow", () => {
     expect(mocks.buildCleaningWeek).not.toHaveBeenCalled();
   });
 
+  it("refuses a week past next week, so the service role never builds a far-off board", async () => {
+    // Today is Wed 2026-10-28: this week starts 10-26, next week 11-02.
+    const result = await buildWeekNow({ weekStart: "2026-11-09" });
+    expect(result.ok).toBe(false);
+    expect(mocks.buildCleaningWeek).not.toHaveBeenCalled();
+  });
+
   it("refuses a week that does not start on Monday before building", async () => {
     const result = await buildWeekNow({ weekStart: "2026-11-03" });
     expect(result.ok).toBe(false);

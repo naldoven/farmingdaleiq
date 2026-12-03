@@ -13,8 +13,10 @@
 --
 -- Run this right before the code that reads it deploys: the old settings
 -- screen saves caps on (weekday, half) and tags coordinators without a side,
--- and both of those fail (with a visible error, nothing is lost) between this
--- migration and the deploy. Everything else the old code does keeps working.
+-- and the old "Build now" claims the week with the planner's own login. All
+-- three fail (with a visible error, nothing is lost) between this migration
+-- and the deploy. Everything else the old code does keeps working, including
+-- the hourly build, which runs with the service role.
 -- Every step is guarded, so a re-run changes nothing.
 
 -- Side of an area or item ---------------------------------------------------------
@@ -153,11 +155,27 @@ create policy cleaning_item_photos_delete on public.cleaning_item_photos
   for delete to authenticated
   using (public.can_plan_cleaning_side(public.cleaning_item_side(item_id)));
 
+-- Three policies instead of one "for all": a "for all" policy also counts as
+-- a read policy, and this one looks up the side of every row. Reads of the
+-- whole table (last-cleaned dates, a month of stats, Home) would pay that
+-- lookup per row for nothing, since cleaning_assignments_select already
+-- decides who reads.
 drop policy if exists cleaning_assignments_write on public.cleaning_assignments;
-create policy cleaning_assignments_write on public.cleaning_assignments
-  for all to authenticated
+drop policy if exists cleaning_assignments_insert on public.cleaning_assignments;
+create policy cleaning_assignments_insert on public.cleaning_assignments
+  for insert to authenticated
+  with check (public.can_plan_cleaning_side(public.cleaning_item_side(item_id)));
+
+drop policy if exists cleaning_assignments_update on public.cleaning_assignments;
+create policy cleaning_assignments_update on public.cleaning_assignments
+  for update to authenticated
   using (public.can_plan_cleaning_side(public.cleaning_item_side(item_id)))
   with check (public.can_plan_cleaning_side(public.cleaning_item_side(item_id)));
+
+drop policy if exists cleaning_assignments_delete on public.cleaning_assignments;
+create policy cleaning_assignments_delete on public.cleaning_assignments
+  for delete to authenticated
+  using (public.can_plan_cleaning_side(public.cleaning_item_side(item_id)));
 
 drop policy if exists cleaning_atd_finds_update on public.cleaning_atd_finds;
 create policy cleaning_atd_finds_update on public.cleaning_atd_finds
@@ -169,6 +187,27 @@ drop policy if exists cleaning_atd_finds_delete on public.cleaning_atd_finds;
 create policy cleaning_atd_finds_delete on public.cleaning_atd_finds
   for delete to authenticated
   using (public.can_plan_cleaning_side(public.cleaning_zone_side(zone_id)));
+
+-- The week row is shared by both sides ------------------------------------------
+-- One row, one build claim and one "built" stamp cover the whole store, so a
+-- planner of one side must not be able to write them: stamping built_at or a
+-- far-future build_started_at on a week would stop the other side's build for
+-- good. The build now runs with the service role (the hourly job, and "Build
+-- now" after its own permission check), so signed-in users no longer update
+-- this table at all, and may only open a week as a bare row (pulling a clean
+-- into a week the build has not made yet).
+
+drop policy if exists cleaning_weeks_update on public.cleaning_weeks;
+
+drop policy if exists cleaning_weeks_insert on public.cleaning_weeks;
+create policy cleaning_weeks_insert on public.cleaning_weeks
+  for insert to authenticated
+  with check (
+    public.can_plan_cleaning()
+    and build_started_at is null
+    and built_at is null
+    and published_at is null
+  );
 
 -- Slot caps per side ---------------------------------------------------------------
 -- Each side gets its own grid, so a front of house rotating clean never takes
@@ -330,3 +369,16 @@ $$;
 
 revoke all on function public.cleaning_store_trend(int, text) from public, anon, authenticated;
 grant execute on function public.cleaning_store_trend(int, text) to authenticated;
+
+-- Alert cursors for front of house ---------------------------------------------------
+-- The once-a-day alert guards are now per side. Back of house keeps the old
+-- job names; front of house gets "-foh". Without a starting row the first
+-- hourly run after the deploy would send front of house a second copy of the
+-- summary (and Saturday reminder) the old combined alert already covered
+-- that day, so front of house starts where the combined one left off.
+
+insert into public.job_cursors (job_name, last_event_at, updated_at)
+select job_name || '-foh', last_event_at, now()
+from public.job_cursors
+where job_name in ('cleaning-daily-summary', 'cleaning-plan-reminder')
+on conflict (job_name) do nothing;

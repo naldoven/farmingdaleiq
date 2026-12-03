@@ -46,7 +46,8 @@ function revalidateBoard() {
  * planner check has passed, the build runs with the service-role client, like
  * the cron does. That grants no discretion over the other side: the build is
  * deterministic (caps, due dates and the master list decide every placement),
- * and the planner chooses nothing but the week.
+ * and the planner chooses nothing but the week, which is held to this week or
+ * next.
  */
 export async function buildWeekNow(input: { weekStart: string }): Promise<ActionResult<BuildResult>> {
   try {
@@ -54,6 +55,14 @@ export async function buildWeekNow(input: { weekStart: string }): Promise<Action
     await requireCleaningPlanner(supabase);
     const { weekStart } = weekStartSchema.parse(input);
     const { today, timeOfDay, timeZone } = await loadStoreClock(supabase);
+
+    // Only this week or next, the two the hourly job itself builds. With the
+    // service role behind it, an open-ended week would let a coordinator of
+    // one side build the other side's board months ahead, from today's
+    // last-cleaned dates, and mark it built so the real build never runs.
+    if (weekStart > addDays(boardWeekStart(today), 7)) {
+      return { ok: false, error: BUILD_TOO_FAR };
+    }
 
     const result = await buildCleaningWeek(createServiceRoleClient(), { weekStart, today, timeOfDay, timeZone });
     revalidateBoard();
@@ -63,6 +72,7 @@ export async function buildWeekNow(input: { weekStart: string }): Promise<Action
   }
 }
 
+const BUILD_TOO_FAR = "Only this week and next week can be built. Later weeks are built the Thursday before.";
 const ALREADY_THERE = "That item is already in that slot.";
 const GONE = "That clean is no longer on the board. Refresh and try again.";
 const CHANGED = "That clean changed while you were looking. Refresh and try again.";

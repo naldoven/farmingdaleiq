@@ -15,6 +15,9 @@ function redirectFor(pathname: string, query: Record<string, string> = {}): stri
   for (const rule of cleaningRedirects) {
     const params = getPathMatch(rule.source, { removeUnnamedParams: true, strict: true })(pathname);
     if (!params) continue;
+    // A rule with `has` applies only when the request carries that query value.
+    const has = ("has" in rule ? rule.has : undefined) ?? [];
+    if (!has.every((h) => query[h.key] === h.value)) continue;
     const result = prepareDestination({
       appendParamsToQuery: false,
       destination: rule.destination,
@@ -51,6 +54,20 @@ describe("old cleaning URLs", () => {
     expect(redirectFor("/cleaning/walkthrough", { item: "abc" })).toBe("/cleaning/boh/walkthrough?item=abc");
     expect(redirectFor("/cleaning/week/print", { week: "2026-10-26" })).toBe(
       "/cleaning/boh/week/print?week=2026-10-26",
+    );
+  });
+});
+
+describe("an old front of house print link", () => {
+  it("goes to the front of house sheet, not the back of house one", () => {
+    expect(redirectFor("/cleaning/week/print", { week: "2026-10-26", side: "foh" })).toBe(
+      "/cleaning/foh/week/print?week=2026-10-26&side=foh",
+    );
+  });
+
+  it("stays on back of house when it asked for back of house", () => {
+    expect(redirectFor("/cleaning/week/print", { week: "2026-10-26", side: "boh" })).toBe(
+      "/cleaning/boh/week/print?week=2026-10-26&side=boh",
     );
   });
 });

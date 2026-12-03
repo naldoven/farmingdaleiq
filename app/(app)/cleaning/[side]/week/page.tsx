@@ -109,8 +109,10 @@ export default async function CleaningWeekPage({
   const notBuilt = !built && weekRows.length === 0;
   // Only a planner of THIS side is offered the build, though it places both:
   // the button's server action is open to any planner and builds with the
-  // service role (week-actions buildWeekNow).
-  const canBuild = canPlan && addDays(weekStart, 5) >= clock.today;
+  // service role (week-actions buildWeekNow). Not past next week: the action
+  // refuses anything later, and the Thursday job builds those in time.
+  const canBuild =
+    canPlan && addDays(weekStart, 5) >= clock.today && weekStart <= addDays(boardWeekStart(clock.today), 7);
 
   const assignments = toBoardAssignments(assignmentRows);
 
