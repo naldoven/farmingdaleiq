@@ -42,6 +42,28 @@ create policy cleaning_shift_owners_write on public.cleaning_shift_owners
   using (public.has_permission('cleaning.plan'))
   with check (public.has_permission('cleaning.plan'));
 
+-- Who set a slot, and when, is stamped here rather than taken from the
+-- request: the column defaults only fill on insert, and changing an owner is
+-- an update of the same row.
+create or replace function public.cleaning_shift_owners_stamp()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+begin
+  new.set_by := auth.uid();
+  new.set_at := now();
+  return new;
+end;
+$$;
+
+revoke all on function public.cleaning_shift_owners_stamp() from public, anon, authenticated;
+
+drop trigger if exists cleaning_shift_owners_stamp on public.cleaning_shift_owners;
+create trigger cleaning_shift_owners_stamp
+  before insert or update on public.cleaning_shift_owners
+  for each row execute function public.cleaning_shift_owners_stamp();
+
 -- Close past days -----------------------------------------------------------------
 -- Same close as 20261026030000_cleaning_board.sql; only the owner changes.
 -- An owner who has since been deactivated still gets the miss: the slot was
