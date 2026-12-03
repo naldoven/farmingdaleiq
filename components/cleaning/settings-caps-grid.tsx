@@ -4,6 +4,7 @@ import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Minus, Plus } from "lucide-react";
 
+import { SIDE_LABEL, type Side } from "@/app/(app)/cleaning/sides";
 import { saveSlotCaps } from "@/app/(app)/cleaning/settings-actions";
 import {
   CAP_MAX,
@@ -62,7 +63,7 @@ function Stepper({
  * each half-day. Edits stay on the phone until Save, so a half-finished set
  * of changes never reaches a build that runs at night.
  */
-export function SettingsCapsGrid({ initial }: { initial: CapsGridRow[] }) {
+export function SettingsCapsGrid({ initial, side }: { initial: CapsGridRow[]; side: Side }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [saved, setSaved] = useState(initial);
@@ -83,7 +84,7 @@ export function SettingsCapsGrid({ initial }: { initial: CapsGridRow[] }) {
     setJustSaved(false);
     const snapshot = grid;
     startTransition(async () => {
-      const result = await saveSlotCaps({ caps: gridToCaps(snapshot) });
+      const result = await saveSlotCaps({ side, caps: gridToCaps(snapshot) });
       if (!result.ok) {
         setError(result.error);
         return;
@@ -98,7 +99,8 @@ export function SettingsCapsGrid({ initial }: { initial: CapsGridRow[] }) {
     <SectionCard title="Variable cleans per half-day">
       <div className="flex flex-col gap-4">
         <p className="text-[14px] text-muted-ink">
-          Most variable cleans the Thursday build puts in each half-day. 0 means none.
+          Most variable cleans the Thursday build puts in each half-day. 0 means none. These numbers are for{" "}
+          {SIDE_LABEL[side].toLowerCase()} only; the other side has its own.
         </p>
 
         <div className="flex flex-col">

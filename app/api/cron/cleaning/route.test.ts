@@ -98,12 +98,51 @@ describe("cleaning cron", () => {
     expect(mocks.queuePlanReminder).toHaveBeenCalled();
   });
 
+  it("closes and builds once for the store, then runs each alert once per side", async () => {
+    const res = await GET(request());
+    expect(res.status).toBe(200);
+
+    expect(mocks.rpc).toHaveBeenCalledTimes(1);
+    // This week and next week (Saturday), each built once, not once per side.
+    expect(mocks.buildCleaningWeek).toHaveBeenCalledTimes(2);
+
+    const sidesOf = (mock: { mock: { calls: unknown[][] } }) =>
+      mock.mock.calls.map((call) => (call[1] as { side: string }).side);
+    expect(sidesOf(mocks.queueDailySummary)).toEqual(["boh", "foh"]);
+    expect(sidesOf(mocks.queuePlanReminder)).toEqual(["boh", "foh"]);
+  });
+
+  it("lets one side's alert fail without stopping the other side's", async () => {
+    mocks.queueDailySummary.mockImplementation(async (_client: unknown, input: { side: string }) =>
+      input.side === "boh" ? { status: "error", error: "insert failed" } : { status: "queued" },
+    );
+
+    const res = await GET(request());
+    const body = await res.json();
+
+    expect(res.status).toBe(500);
+    expect(body.errors).toEqual(["daily summary boh: insert failed"]);
+    expect(body.summary).toEqual({ boh: { status: "error", error: "insert failed" }, foh: { status: "queued" } });
+    // Front of house still got its summary and both sides still got the reminder.
+    expect(mocks.queueDailySummary).toHaveBeenCalledTimes(2);
+    expect(mocks.queuePlanReminder).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not send a summary for either side when the close failed", async () => {
+    mocks.rpc.mockResolvedValue({ data: null, error: { message: "deadlock" } });
+    const body = await (await GET(request())).json();
+    expect(body.summary).toEqual({ boh: { status: "skipped" }, foh: { status: "skipped" } });
+  });
+
   it("posts each week it just published, and only from 6am", async () => {
     mocks.publishSelect.mockResolvedValue({ data: [{ week_start: "2026-10-26" }], error: null });
 
     const morning = await GET(request());
     expect(morning.status).toBe(200);
-    expect(mocks.queueWeekPublished).toHaveBeenCalledWith(expect.anything(), "2026-10-26");
+    // One post per side, from the one stamp, so a rerun (no stamp) posts neither again.
+    expect(mocks.queueWeekPublished).toHaveBeenCalledWith(expect.anything(), "2026-10-26", "boh");
+    expect(mocks.queueWeekPublished).toHaveBeenCalledWith(expect.anything(), "2026-10-26", "foh");
+    expect(mocks.queueWeekPublished).toHaveBeenCalledTimes(2);
 
     mocks.queueWeekPublished.mockClear();
     mocks.clock = { ...mocks.clock, timeOfDay: "00:05:00" };
@@ -121,6 +160,6 @@ describe("cleaning cron", () => {
     mocks.queuePlanReminder.mockResolvedValue({ status: "error", error: "insert failed" });
     const res = await GET(request());
     expect(res.status).toBe(500);
-    expect((await res.json()).errors).toEqual(["plan reminder: insert failed"]);
+    expect((await res.json()).errors).toEqual(["plan reminder boh: insert failed", "plan reminder foh: insert failed"]);
   });
 });

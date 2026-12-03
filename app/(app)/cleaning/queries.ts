@@ -5,6 +5,7 @@ import type { Database } from "@/lib/db/types";
 import { storeLocalNow } from "@/app/(app)/checklists/logic";
 import { PHOTO_BUCKET } from "@/app/(app)/cleaning/constants";
 import { chunk, latestAcceptedPhotos, type AcceptedCleanRow } from "@/app/(app)/cleaning/items/view";
+import { sideOf, type Side } from "@/app/(app)/cleaning/sides";
 import { addDays, lastDoneDates } from "@/app/(app)/cleaning/week-logic";
 
 type Client = SupabaseClient<Database>;
@@ -32,6 +33,106 @@ export async function requireCleaningPlanner(supabase: Client): Promise<void> {
   if (!(await canPlanCleaning(supabase))) {
     throw new PermissionError("cleaning.plan");
   }
+}
+
+/**
+ * Planning rights for ONE side: the cleaning.plan key (Location Manager,
+ * Director) or a coordinator tag for that side
+ * (supabase/migrations/20261202000000_cleaning_sides.sql
+ * can_plan_cleaning_side). canPlanCleaning above still means "plans at least
+ * one side", which is what opens the module. Fails closed on any error.
+ */
+export async function canPlanCleaningSide(supabase: Client, side: Side): Promise<boolean> {
+  try {
+    const { data, error } = await supabase.rpc("can_plan_cleaning_side", { p_side: side });
+    return !error && Boolean(data);
+  } catch {
+    return false;
+  }
+}
+
+export async function requireCleaningPlannerSide(supabase: Client, side: Side): Promise<void> {
+  if (!(await canPlanCleaningSide(supabase, side))) {
+    throw new PermissionError("cleaning.plan");
+  }
+}
+
+/**
+ * The side of the row an action is about, read from the database. A side sent
+ * by the browser is never used for a write: with a crafted id a front of
+ * house coordinator could otherwise name her own side and touch the back.
+ * Null means the row was not found (or is not readable), and the caller
+ * decides what that means for its action. A database error throws, so the
+ * action fails closed.
+ */
+export async function lookupZoneSide(supabase: Client, zoneId: string): Promise<Side | null> {
+  const { data, error } = await supabase.from("cleaning_zones").select("side").eq("id", zoneId).maybeSingle();
+  if (error) throw new Error(`Could not look up the area: ${error.message}`);
+  return data ? sideOf(data.side) : null;
+}
+
+/** Item, through its zone. */
+export async function lookupItemSide(supabase: Client, itemId: string): Promise<Side | null> {
+  const { data, error } = await supabase
+    .from("cleaning_items")
+    .select("zone:cleaning_zones(side)")
+    .eq("id", itemId)
+    .maybeSingle();
+  if (error) throw new Error(`Could not look up the item: ${error.message}`);
+  return data?.zone ? sideOf(data.zone.side) : null;
+}
+
+/** Clean, through its item and that item's zone. */
+export async function lookupAssignmentSide(supabase: Client, assignmentId: string): Promise<Side | null> {
+  const { data, error } = await supabase
+    .from("cleaning_assignments")
+    .select("item:cleaning_items(zone:cleaning_zones(side))")
+    .eq("id", assignmentId)
+    .maybeSingle();
+  if (error) throw new Error(`Could not look up the clean: ${error.message}`);
+  return data?.item?.zone ? sideOf(data.item.zone.side) : null;
+}
+
+/** Find, through its zone. */
+export async function lookupFindSide(supabase: Client, findId: string): Promise<Side | null> {
+  const { data, error } = await supabase
+    .from("cleaning_atd_finds")
+    .select("zone:cleaning_zones(side)")
+    .eq("id", findId)
+    .maybeSingle();
+  if (error) throw new Error(`Could not look up the find: ${error.message}`);
+  return data?.zone ? sideOf(data.zone.side) : null;
+}
+
+/**
+ * Look the row's side up, then require planning rights for it. Returns the
+ * side, or null when the row is not found (nothing was checked, so the caller
+ * must not write on a null unless the write is a harmless no-op). RLS applies
+ * the same rule at the database; this exists so the planner sees a clear
+ * message instead of a policy error.
+ */
+export async function requirePlannerForZone(supabase: Client, zoneId: string): Promise<Side | null> {
+  const side = await lookupZoneSide(supabase, zoneId);
+  if (side) await requireCleaningPlannerSide(supabase, side);
+  return side;
+}
+
+export async function requirePlannerForItem(supabase: Client, itemId: string): Promise<Side | null> {
+  const side = await lookupItemSide(supabase, itemId);
+  if (side) await requireCleaningPlannerSide(supabase, side);
+  return side;
+}
+
+export async function requirePlannerForAssignment(supabase: Client, assignmentId: string): Promise<Side | null> {
+  const side = await lookupAssignmentSide(supabase, assignmentId);
+  if (side) await requireCleaningPlannerSide(supabase, side);
+  return side;
+}
+
+export async function requirePlannerForFind(supabase: Client, findId: string): Promise<Side | null> {
+  const side = await lookupFindSide(supabase, findId);
+  if (side) await requireCleaningPlannerSide(supabase, side);
+  return side;
 }
 
 export async function loadZones(supabase: Client): Promise<ZoneRow[]> {
@@ -182,11 +283,27 @@ export async function loadStoreClock(supabase: Client, now = new Date()): Promis
   return { today: date, timeOfDay, timeZone };
 }
 
-/** Keyed "weekday|half", the shape planWeek reads. */
-export async function loadSlotCaps(supabase: Client): Promise<Map<string, number>> {
+/** One side's caps, keyed "weekday|half", the shape planWeek reads. */
+export type SlotCaps = Map<string, number>;
+
+/**
+ * Splits cap rows into one grid per side. A side with no rows gets an empty
+ * grid, which planWeek reads as cap 0 (nothing placed) rather than borrowing
+ * the other side's numbers.
+ */
+export function groupSlotCaps(
+  rows: { side: string; weekday: number; half: string; max_variables: number }[],
+): Record<Side, SlotCaps> {
+  const caps: Record<Side, SlotCaps> = { boh: new Map(), foh: new Map() };
+  for (const row of rows) caps[sideOf(row.side)].set(`${row.weekday}|${row.half}`, row.max_variables);
+  return caps;
+}
+
+/** Caps for both sides: 6 days x 2 halves x 2 sides, far under the 1000-row cap. */
+export async function loadSlotCaps(supabase: Client): Promise<Record<Side, SlotCaps>> {
   const { data, error } = await supabase.from("cleaning_slot_caps").select("*");
   if (error) throw new Error(`Could not load slot caps: ${error.message}`);
-  return new Map((data ?? []).map((c) => [`${c.weekday}|${c.half}`, c.max_variables]));
+  return groupSlotCaps(data ?? []);
 }
 
 /** Store-local date of each item's last counted clean. */

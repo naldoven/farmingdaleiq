@@ -58,10 +58,10 @@ describe("StatsTrend", () => {
 
 describe("StatsMonthNav", () => {
   it("links every month and marks only the chosen one as current", () => {
-    render(<StatsMonthNav chips={monthChips("2026-10-29", "2026-09")} />);
+    render(<StatsMonthNav chips={monthChips("2026-10-29", "2026-09", "boh")} />);
     const links = within(screen.getByRole("navigation", { name: "Month" })).getAllByRole("link");
     expect(links).toHaveLength(6);
-    expect(links[0]).toHaveAttribute("href", "/cleaning/stats?month=2026-10");
+    expect(links[0]).toHaveAttribute("href", "/cleaning/boh/stats?month=2026-10");
     expect(links[0]).not.toHaveAttribute("aria-current");
     expect(screen.getByRole("link", { name: "Sep 2026" })).toHaveAttribute("aria-current", "page");
   });

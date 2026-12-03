@@ -11,7 +11,7 @@ import {
 
 /**
  * Pure view logic for the weekly board and its print sheet
- * (docs/CLEANING-PLAN.md "Screens": /cleaning/week). Rows go in, plain
+ * (docs/CLEANING-PLAN.md "Screens": /cleaning/[side]/week). Rows go in, plain
  * serializable cards and day groups come out, so the grouping, ordering,
  * labels and load-versus-cap math are tested without Supabase or React. No
  * zod and no React imports: client components load this file.

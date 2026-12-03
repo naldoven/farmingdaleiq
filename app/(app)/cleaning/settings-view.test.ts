@@ -91,7 +91,7 @@ describe("gridToCaps", () => {
     expect(caps).toHaveLength(12);
     expect(caps[0]).toEqual({ weekday: 1, half: "am", maxVariables: 3 });
     expect(caps[11]).toEqual({ weekday: 6, half: "pm", maxVariables: 3 });
-    expect(slotCapsSchema.safeParse({ caps }).success).toBe(true);
+    expect(slotCapsSchema.safeParse({ side: "boh", caps }).success).toBe(true);
   });
 
   it("round-trips a zero cap, which means no variables in that slot", () => {

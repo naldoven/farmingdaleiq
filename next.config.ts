@@ -21,9 +21,42 @@ const securityHeaders = [
   },
 ];
 
+/**
+ * Cleaning pages moved under a side: /cleaning/boh/... and /cleaning/foh/...
+ * (docs/CLEANING-PLAN.md "Front and back of house"). Bookmarks, old Discord and
+ * notification links and the installed PWA still hold the old paths, so those
+ * send people to back of house, where everything lived before. Not permanent:
+ * a 308 is cached by browsers for good, and these may change again.
+ *
+ * The page names are listed on purpose instead of a catch-all. A bare
+ * `/cleaning/:path*` would also match /cleaning/boh and /cleaning/foh and
+ * loop forever. Query strings (?week=, ?month=, ?item=) pass through
+ * untouched. Tested in next.config.test.ts.
+ */
+export const cleaningRedirects = [
+  { source: "/cleaning", destination: "/cleaning/boh", permanent: false },
+  // The old print sheet chose its side with ?side=foh. The new page reads the
+  // side from the path, so without this rule an old front of house print
+  // bookmark would quietly print the back of house sheet.
+  {
+    source: "/cleaning/week/print",
+    has: [{ type: "query" as const, key: "side", value: "foh" }],
+    destination: "/cleaning/foh/week/print",
+    permanent: false,
+  },
+  {
+    source: "/cleaning/:section(week|items|finds|stats|settings|walkthrough)/:rest*",
+    destination: "/cleaning/boh/:section/:rest*",
+    permanent: false,
+  },
+];
+
 const nextConfig: NextConfig = {
   // Drop the "X-Powered-By: Next.js" fingerprint.
   poweredByHeader: false,
+  async redirects() {
+    return cleaningRedirects;
+  },
   async headers() {
     return [
       // Security headers on every route.

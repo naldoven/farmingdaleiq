@@ -17,6 +17,7 @@ import type { BoardOrder } from "@/app/(app)/catering/drivers/logic";
 import { loadMyDeliveries } from "@/app/(app)/catering/drivers/queries";
 import { transactionKindLabel } from "@/app/(app)/tokens/logic";
 import { canPlanCleaning } from "@/app/(app)/cleaning/queries";
+import { SIDES, SIDE_LABEL, cleaningPath, sideOf, type Side } from "@/app/(app)/cleaning/sides";
 import { trendPoints } from "@/app/(app)/cleaning/stats";
 import { addDays } from "@/app/(app)/cleaning/week-logic";
 import { hasPermission } from "@/lib/auth/permissions";
@@ -135,7 +136,7 @@ export interface CleaningHalfSummary {
  * Cleaning screen and on Home"). Same rule as the Today screen
  * (today-view progressText): skipped cleans are not owed today, and a clean
  * a planner sent back leaves the count because its redo is its own clean on
- * the next shift, so Home and /cleaning always show the same numbers.
+ * the next shift, so Home and the Today screens always show the same numbers.
  */
 export function summarizeCleaningToday(
   rows: { half: string; status: string; rejected_at: string | null }[],
@@ -146,6 +147,31 @@ export function summarizeCleaningToday(
     return { done, total: owed.length };
   };
   return { am: half("am"), pm: half("pm") };
+}
+
+/** A clean with the side of its area, as the Home query nests it (clean, item, area). */
+export interface CleaningTodayRow {
+  half: string;
+  status: string;
+  rejected_at: string | null;
+  item: { zone: { side: string } | null } | null;
+}
+
+export type CleaningTodayBySide = Partial<Record<Side, { am: CleaningHalfSummary; pm: CleaningHalfSummary }>>;
+
+/**
+ * Today's AM and PM progress for each side, through summarizeCleaningToday so
+ * Home and the Today screens count the same way. A side with nothing planned
+ * today is left out. A clean whose item or area cannot be resolved counts for
+ * back of house, the module's default, so it is never dropped from both.
+ */
+export function summarizeCleaningTodayBySide(rows: CleaningTodayRow[]): CleaningTodayBySide {
+  const result: CleaningTodayBySide = {};
+  for (const side of SIDES) {
+    const summary = summarizeCleaningToday(rows.filter((row) => sideOf(row.item?.zone?.side) === side));
+    if (summary.am.total + summary.pm.total > 0) result[side] = summary;
+  }
+  return result;
 }
 
 function cleaningTone(summary: CleaningHalfSummary): "success" | "warning" | "neutral" {
@@ -230,7 +256,7 @@ export default async function HomePage() {
   let balance = 0;
   let tokenActivity: HomeTokenActivityRow[] = [];
   let myDeliveries: BoardOrder[] = [];
-  let cleaning: { am: CleaningHalfSummary; pm: CleaningHalfSummary } | null = null;
+  let cleaning: CleaningTodayBySide = {};
   let storeTrend: StoreTrendSummary | null = null;
 
   if (user) {
@@ -272,7 +298,12 @@ export default async function HomePage() {
       }),
       // RLS returns these only to leaders and planners; everyone else gets
       // an empty list and no card.
-      supabase.from("cleaning_assignments").select("half, status, rejected_at").eq("date", today),
+      // The side comes with each row (clean, item, area), so no second lookup
+      // and no unbounded read of the master list.
+      supabase
+        .from("cleaning_assignments")
+        .select("half, status, rejected_at, item:cleaning_items(zone:cleaning_zones(side))")
+        .eq("date", today),
       hasPermission("cleaning.complete"),
       canPlanCleaning(supabase),
       // For everyone, team members included. Like the deliveries card, a
@@ -305,11 +336,10 @@ export default async function HomePage() {
     myDeliveries = deliveriesToday;
 
     // The same readers as the Cleaning screens: leaders, plus anyone the
-    // coordinator tag lets plan. Hidden on a day with no cleans (Sunday, or
-    // before the first week is built) rather than showing 0 of 0.
+    // coordinator tag lets plan. A side is hidden on a day with no cleans
+    // (Sunday, or before the first week is built) rather than showing 0 of 0.
     if (canComplete || canPlan) {
-      const summary = summarizeCleaningToday(cleans ?? []);
-      if (summary.am.total + summary.pm.total > 0) cleaning = summary;
+      cleaning = summarizeCleaningTodayBySide(cleans ?? []);
     }
 
     storeTrend = summarizeStoreTrend(trendRows, today);
@@ -370,22 +400,26 @@ export default async function HomePage() {
         )}
       </SectionCard>
 
-      {cleaning ? (
-        <SectionCard title="Cleaning today" expandHref="/cleaning">
-          <div className="grid grid-cols-2 gap-3">
-            <StatTile
-              value={`${cleaning.am.done}/${cleaning.am.total}`}
-              label="AM done"
-              tone={cleaningTone(cleaning.am)}
-            />
-            <StatTile
-              value={`${cleaning.pm.done}/${cleaning.pm.total}`}
-              label="PM done"
-              tone={cleaningTone(cleaning.pm)}
-            />
-          </div>
-        </SectionCard>
-      ) : null}
+      {SIDES.map((side) => {
+        const progress = cleaning[side];
+        if (!progress) return null;
+        return (
+          <SectionCard key={side} title={`Cleaning today: ${SIDE_LABEL[side]}`} expandHref={cleaningPath(side)}>
+            <div className="grid grid-cols-2 gap-3">
+              <StatTile
+                value={`${progress.am.done}/${progress.am.total}`}
+                label="AM done"
+                tone={cleaningTone(progress.am)}
+              />
+              <StatTile
+                value={`${progress.pm.done}/${progress.pm.total}`}
+                label="PM done"
+                tone={cleaningTone(progress.pm)}
+              />
+            </div>
+          </SectionCard>
+        );
+      })}
 
       <SectionCard
         title="Activity"

@@ -13,18 +13,19 @@ import {
   loadWeekAssignments,
   loadZones,
 } from "@/app/(app)/cleaning/queries";
+import { resolveSide } from "@/app/(app)/cleaning/side-route";
+import { SIDE_LABEL, cleaningPath, itemSideIndex } from "@/app/(app)/cleaning/sides";
 import { weekStartSchema } from "@/app/(app)/cleaning/validation";
 import { boardWeekStart } from "@/app/(app)/cleaning/week-logic";
 import { PrintButton } from "@/components/cleaning/print-button";
 import { PrintSheet } from "@/components/cleaning/print-sheet";
 import { PermissionError, hasPermission } from "@/lib/auth/permissions";
-import { cn } from "@/lib/utils";
 import { createClient } from "@/lib/supabase/server";
 
 /**
- * /cleaning/week/print (docs/CLEANING-PLAN.md "Print"): the week in the
- * paper sheet's layout. BOH and FOH print separately (?side=boh|foh). Same
- * readers as the board.
+ * /cleaning/[side]/week/print (docs/CLEANING-PLAN.md "Print"): the week in the
+ * paper sheet's layout. Back and front of house print separately, by the side
+ * in the path. Same readers as the board.
  *
  * The app shell (sidebar, header, tab bar) has no print rules of its own, so
  * this page switches those off while printing with the style block below.
@@ -44,18 +45,20 @@ const PRINT_CSS = `
 }
 `;
 
-const SIDES = [
-  { value: "boh", label: "Back of house" },
-  { value: "foh", label: "Front of house" },
-] as const;
-
 type Params = Record<string, string | string[] | undefined>;
 
 function first(value: string | string[] | undefined): string | undefined {
   return Array.isArray(value) ? value[0] : value;
 }
 
-export default async function CleaningWeekPrintPage({ searchParams }: { searchParams: Promise<Params> }) {
+export default async function CleaningWeekPrintPage({
+  params: routeParams,
+  searchParams,
+}: {
+  params: Promise<{ side: string }>;
+  searchParams: Promise<Params>;
+}) {
+  const side = await resolveSide(routeParams);
   const supabase = await createClient();
   const [canComplete, canPlan] = await Promise.all([hasPermission("cleaning.complete"), canPlanCleaning(supabase)]);
   if (!canComplete && !canPlan) throw new PermissionError("cleaning.complete");
@@ -64,8 +67,7 @@ export default async function CleaningWeekPrintPage({ searchParams }: { searchPa
   const clock = await loadStoreClock(supabase);
   const parsedWeek = weekStartSchema.safeParse({ weekStart: first(params.week) });
   const weekStart = parsedWeek.success ? parsedWeek.data.weekStart : boardWeekStart(clock.today);
-  const side = first(params.side) === "foh" ? "foh" : "boh";
-  const sideLabel = SIDES.find((s) => s.value === side)!.label;
+  const sideLabel = SIDE_LABEL[side];
 
   const [assignmentRows, zones, items] = await Promise.all([
     loadWeekAssignments(supabase, weekStart),
@@ -73,14 +75,18 @@ export default async function CleaningWeekPrintPage({ searchParams }: { searchPa
     loadItems(supabase, ["draft", "active", "retired"]),
   ]);
 
-  // A skipped clean is a deferral, so it stays off the paper sheet.
+  // A skipped clean is a deferral, so it stays off the paper sheet. The side
+  // comes from the clean's item and that item's area, the same index the
+  // other screens use, so a clean whose area cannot be resolved prints on
+  // back of house rather than on neither sheet.
+  const itemSide = itemSideIndex(items, zones);
   const days = buildWeekView({
     weekStart,
     assignments: toBoardAssignments(assignmentRows),
     items,
     zones,
     caps: {},
-    include: (card: BoardCard) => card.zoneSide === side && card.status !== "skipped",
+    include: (card: BoardCard) => (itemSide.get(card.itemId) ?? "boh") === side && card.status !== "skipped",
   });
   const printed = days.flatMap((d) => [...d.am.cards, ...d.pm.cards]);
   const legendIds = new Set(printed.map((c) => c.zoneId));
@@ -92,28 +98,14 @@ export default async function CleaningWeekPrintPage({ searchParams }: { searchPa
 
       <div className="flex flex-wrap items-center gap-2 print:hidden">
         <Link
-          href={`/cleaning/week?week=${weekStart}`}
+          href={cleaningPath(side, `week?week=${weekStart}`)}
           className="inline-flex min-h-11 items-center rounded-full border border-line bg-card px-4 text-[14px] font-semibold text-muted-ink hover:bg-secondary"
         >
           Back to the board
         </Link>
-        <div role="group" aria-label="Side of the store" className="flex gap-2">
-          {SIDES.map((option) => (
-            <Link
-              key={option.value}
-              href={`/cleaning/week/print?week=${weekStart}&side=${option.value}`}
-              aria-current={option.value === side ? "page" : undefined}
-              className={cn(
-                "inline-flex min-h-11 items-center rounded-full border px-4 text-[14px] font-semibold transition-colors",
-                option.value === side
-                  ? "border-ink bg-ink text-white"
-                  : "border-line bg-card text-muted-ink hover:bg-secondary",
-              )}
-            >
-              {option.label}
-            </Link>
-          ))}
-        </div>
+        <span className="inline-flex items-center rounded-full bg-secondary px-3 py-1 text-[13px] font-semibold text-ink">
+          {sideLabel}
+        </span>
         <div className="ml-auto">
           <PrintButton />
         </div>

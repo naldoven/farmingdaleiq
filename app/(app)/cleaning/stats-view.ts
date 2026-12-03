@@ -1,9 +1,10 @@
 import { monthBounds, monthLabel, monthOf, recentMonths, type LeaderTally, type OverdueItem, type StatRow, type Tally, type TrendPoint, type ZoneTally, statOwner } from "@/app/(app)/cleaning/stats";
+import { cleaningPath, type Side } from "@/app/(app)/cleaning/sides";
 import { shortDateLabel } from "@/app/(app)/cleaning/today-view";
 import { addDays, type AssignmentStatus, type SlotHalf } from "@/app/(app)/cleaning/week-logic";
 
 /**
- * Pure shaping for /cleaning/stats (docs/CLEANING-PLAN.md "Decisions":
+ * Pure shaping for /cleaning/[side]/stats (docs/CLEANING-PLAN.md "Decisions":
  * Metrics). stats.ts does the counting; this file turns its results into what
  * the screen draws (labels, bar heights, tones) and reads the one URL
  * parameter, so all of it is tested without Supabase or React.
@@ -81,13 +82,13 @@ export function monthChipLabel(month: string): string {
  * that is older than the offered six is added at the end, so the page never
  * shows a month with no chip lit.
  */
-export function monthChips(today: string, selected: string): MonthChip[] {
+export function monthChips(today: string, selected: string, side: Side): MonthChip[] {
   const months = recentMonths(today);
   if (!months.includes(selected)) months.push(selected);
   return months.map((month) => ({
     month,
     label: monthChipLabel(month),
-    href: `/cleaning/stats?month=${month}`,
+    href: cleaningPath(side, `stats?month=${month}`),
     active: month === selected,
   }));
 }
@@ -260,12 +261,12 @@ export interface OverdueRowView {
   lastText: string | null;
 }
 
-export function overdueRows(items: OverdueItem[]): OverdueRowView[] {
+export function overdueRows(items: OverdueItem[], side: Side): OverdueRowView[] {
   return items.map((item) => ({
     id: item.id,
     name: item.name,
     zoneName: item.zoneName,
-    href: `/cleaning/items/${item.id}`,
+    href: cleaningPath(side, `items/${item.id}`),
     badge:
       item.daysOverdue === null
         ? "Never cleaned"

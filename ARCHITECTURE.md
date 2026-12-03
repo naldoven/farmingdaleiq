@@ -106,34 +106,57 @@ below describes observed behavior we intend to reproduce.
   pick the zone in the camera's top bar, fill in name and cadence on the spot, and
   each save lands as a draft that a planner approves. Photos queue on the phone and
   upload in the background with retries; the server dedupes by the phone's photo id.
-- **Planning rights**: the `cleaning.plan` key or a per-person coordinator tag, so the
-  store's cleaning coordinator keeps her leader role.
+- **Front and back of house** (2026-12-02): every cleaning screen is split by side. The
+  side is in the path (`/cleaning/boh/...`, `/cleaning/foh/...`) and is only a view
+  filter: a clean's side is its area's side (`cleaning_zones.side`), through item and
+  assignment, and a write never takes a side from the browser. A row whose area cannot
+  be resolved counts as back of house, so it shows on exactly one side. Each side has its
+  own Today, Week board, Found and fixed, Master list, Walkthrough, Stats and settings,
+  its own slot-cap grid, its own coordinators and its own alerts. Old `/cleaning/...`
+  URLs redirect to back of house (`next.config.ts`).
+- **Planning rights**: the `cleaning.plan` key (Location Manager, Director) plans both
+  sides; a per-person coordinator tag is per side (one `(user, side)` row), so a
+  coordinator keeps her leader role and plans only the side she is tagged for. Every
+  planner action reads the side of the row it touches from the database and checks
+  `can_plan_cleaning_side`; row-level security enforces the same rule. `can_plan_cleaning`
+  still means "plans at least one side" and decides who may open the module.
 - **Weekly board** (Phase 1): an hourly job builds next week from Thursday 8pm
   (constants on their days, due variables most overdue first into open AM/PM slots up
   to each half-day's cap, the rest in a "due, not placed" tray). Planners move, skip
   with a reason, remove, or pull in items through Saturday; the week is live Monday.
+  One week row and one build serve the store, but each side is planned on its own: that
+  side's items against that side's caps and that side's cleans already on the board, so a
+  front of house clean never takes a back of house slot. "Build now" builds both sides
+  with the service-role client once the planner check passes, because a one-side
+  coordinator would otherwise be refused on the other side's rows.
 - **Today**: leaders see the day's AM and PM cleans and complete each with one photo
   (or "checked, not needed" for if-needed items). A planner can reject a photo with a
   note, which reopens the clean as a redo on the next shift. Cleans still open after
   their day become misses, owned by that day's Morning or Closing Setup leader when a
   Setup was posted, and carry over once to the next open day (Saturday to Monday).
-- **Print**: the week in the paper sheet's layout, Mon to Sat by AM and PM, BOH and FOH
-  separately.
-- **Alerts**: each morning from 6am #cleaning gets yesterday's done, missed and
-  carried-over counts with the missed items (item and area names only, never people;
-  misses with no posted Setup leader are counted), and the cleaning coordinators get an
-  in-app notice when something was missed. Monday from 6am, #cleaning gets a "week is
-  live" post listing the rotating cleans. Saturday from 10am the coordinators get a
-  "plan next week" reminder. Home shows leaders today's AM and PM progress.
-- **Found and fixed** (`/cleaning/finds`): a leader who spots and fixes something no
+- **Print**: the week in the paper sheet's layout, Mon to Sat by AM and PM, for the side
+  in the path (`/cleaning/<side>/week/print`).
+- **Alerts**: all of these go out once per side, with the side in the title ("Cleaning,
+  Front of house, Mon Oct 26") and links to that side's screens. Each morning from 6am
+  #cleaning gets yesterday's done, missed and carried-over counts with the missed items
+  (item and area names only, never people; misses with no posted Setup leader are
+  counted), and that side's coordinators get an in-app notice when something was missed.
+  Monday from 6am, #cleaning gets a "week is live" post listing the rotating cleans.
+  Saturday from 10am that side's coordinators get a "plan next week" reminder. With
+  nobody tagged for a side, the role-level planners get its notices. A side with nothing
+  owed posts nothing. Each side has its own once-a-day guard in `job_cursors`, so one
+  side failing never blocks the other. Home shows leaders today's AM and PM progress for
+  each side, and the whole-store on-time trend.
+- **Found and fixed** (`/cleaning/<side>/finds`): a leader who spots and fixes something no
   list covers posts a photo, the area and a one-line note. #cleaning gets the post with
   the photo, naming the area, never the person. A planner can turn a find into a
   master-list item; the find's photo becomes the item's reference photo.
-- **Metrics** (`/cleaning/stats`, `cleaning.view_reports`): by month, each shift
-  leader's on-time %, misses and carry-overs (credited from the posted Morning and
-  Closing Setups, listed by name, not ranked), each area's on-time %, the most overdue
-  rotating cleans, and the store's weekly trend. Every team member sees the store's
-  on-time % on Home; nothing else.
+- **Metrics** (`/cleaning/<side>/stats`, `cleaning.view_reports`): by month, for that
+  side only, each shift leader's on-time %, misses and carry-overs (credited from the
+  posted Morning and Closing Setups, listed by name, not ranked), each area's on-time %,
+  the most overdue rotating cleans, and the side's weekly trend. Who owns a miss is still
+  the Setup's shift leader for both sides (open: per-side owner). Every team member sees
+  the whole store's on-time % on Home; nothing else.
 
 ### Waste
 - Admins maintain **waste items** organized into **categories**. Item setup, item costs, and deleting
@@ -417,8 +440,8 @@ hands over what was missed.
 - **Scan** (`/guest-recovery/scan`, `guest_recovery.log`): scan a guest's QR in the app, or
   paste their link or code. Only the 64-character token is taken from what was scanned, and
   the app opens `/recover/<token>` itself, so a QR holding some other address goes nowhere.
-  On the Menu hub Guest Recovery is its own section with four rows, like Cleaning and
-  Maintenance: Recoveries (tabs Current and Stats; Stats is for managers), Log a missing
+  On the Menu hub Guest Recovery is its own section with four rows, like Maintenance and
+  the two Cleaning sections (Back of house, Front of house): Recoveries (tabs Current and Stats; Stats is for managers), Log a missing
   order, Scan a code, and Menu & settings (tabs Menu items, Settings).
 - **Reason and path** (required on the log form): one tap for why they called (Missing item,
   Wrong item, Quality problem, Took too long, Other), and whether the guest has the Chick-fil-A
@@ -489,9 +512,9 @@ of building messaging:
     equipment marked down/up, PM coming due.
   - *Wins & announcements* → #team: recognitions, Top Performer, broadcasts.
   - *Reward claims* → leaders channel: claim posted so delivery happens fast.
-  - *Cleaning* → #cleaning: yesterday's cleaning summary (6 AM), the week going live
-    (Monday 6 AM), each found-and-fixed post with its photo. Item and area names only,
-    never people.
+  - *Cleaning* → #cleaning: yesterday's cleaning summary (6 AM) and the week going live
+    (Monday 6 AM), each once per side of the house with the side in the title, and each
+    found-and-fixed post with its photo. Item and area names only, never people.
 - **Privacy rule**: infractions and disciplinary events never auto-post; the only
   allowed routing for them is an explicitly-configured private leaders channel,
   and even then without point details — just "X received an infraction".
@@ -588,7 +611,7 @@ Cleaning:
 - `cleaning_zones` (id, name, color, side: foh|boh, areas, sort, active): one row per area; areas = its color group; active = on the weekly board
 - `cleaning_items` (id, zone_id, name, kind: constant|variable, days_of_week int[], half: am|pm|either, interval_weeks, start_on, if_needed, note, status: draft|active|retired, created_by, approved_by, approved_at, sort)
 - `cleaning_item_photos` (id = the phone's photo id, item_id, storage_path, markup jsonb, kind, capture_source: live|file, captured_at, created_at, taken_by)
-- `cleaning_coordinators` (user_id, added_by, added_at): the planning tag
+- `cleaning_coordinators` (user_id, side: foh|boh, added_by, added_at): the planning tag, primary key (user_id, side), one row per person per side
 
 Guest Recovery:
 - `recovery_menu_items` (id, name, family, category, sort, active): the recovery menu; `family` groups sizes for reporting
@@ -599,12 +622,13 @@ Guest Recovery:
 - `guest_recovery_settings` (id, expiry_days, overseer_id, backup_id, overseer_off, updated_by, updated_at): one row, changed only through database functions
 - `guest_recovery_sends.kind` also allows `switch` (a Spotlight guest moved to the normal message, once)
 - `guest_sms_optouts` (phone, opted_out_at): numbers the carrier reported as opted out; never texted again
-- `cleaning_slot_caps` (weekday 1-6, half: am|pm, max_variables, default 2)
+- `cleaning_slot_caps` (side: foh|boh, weekday 1-6, half: am|pm, max_variables, default 2): primary key (side, weekday, half), one grid per side
 - `cleaning_weeks` (id, week_start unique Monday, build_started_at, built_at, published_at)
 - `cleaning_assignments` (id, week_start, item_id, date, half: am|pm, origin: constant|auto|manual|carry_over|redo, carried_from_id, status: planned|done|not_needed|skipped|missed, skip_reason, owner_user_id, completed_by, completed_at, photo_path, rejected_by, rejected_at, reject_note): unique (item_id, date, half)
 - View `cleaning_item_last_done` (item_id, last_done_at): last counted clean, never stored
 - `cleaning_atd_finds` (id = the phone's photo id, zone_id, note, photo_path, posted_by, posted_at, converted_item_id): the found-and-fixed log
-- Function `cleaning_store_trend(p_weeks)`: week_start, owed, on_time, missed for ended days; counts only, so any signed-in user may call it
+- Function `cleaning_store_trend(p_weeks, p_side default null)`: week_start, owed, on_time, missed for ended days, for one side or (no side) the whole store; counts only, so any signed-in user may call it
+- Functions `can_plan_cleaning_side(p_side)`, `cleaning_zone_side(zone_id)`, `cleaning_item_side(item_id)`: planner writes on zones, items, photos, assignments, caps and finds check the side of the row they touch; `can_plan_cleaning()` means "plans at least one side"
 
 Waste:
 - `waste_categories` (id, name, sort)
@@ -678,11 +702,12 @@ Discord:
 | `/checklists` | Today's runs to complete; run player UI |
 | `/checklists/templates` | Build/edit templates, sections, questions, schedules (permission-gated) |
 | `/tasks` | My tasks + shift pool; create ad-hoc tasks |
-| `/cleaning` | Today's cleans by AM and PM; photo completion; planners reject for a redo |
-| `/cleaning/week` | Weekly cleaning board; planners move, skip, remove, pull in; print |
-| `/cleaning/settings` | Slot caps, zones on the board, coordinator tags (planners) |
-| `/cleaning/finds` | Found-and-fixed log: post a photo, area and note; planners add a find to the master list |
-| `/cleaning/stats` | Cleaning metrics by month: shift leaders, areas, most overdue, store trend (leaders) |
+| `/cleaning/[side]` | Today's cleans by AM and PM for `boh` or `foh`; photo completion; planners reject for a redo. `/cleaning` and the other old `/cleaning/...` paths redirect to `/cleaning/boh/...` |
+| `/cleaning/[side]/week` | Weekly cleaning board for one side; planners of that side move, skip, remove, pull in |
+| `/cleaning/[side]/week/print` | The week's paper sheet for that side |
+| `/cleaning/[side]/settings` | That side's slot caps, zones on the board, coordinator tags (planners of that side) |
+| `/cleaning/[side]/finds` | Found-and-fixed log for that side: post a photo, area and note; planners add a find to the master list |
+| `/cleaning/[side]/stats` | Cleaning metrics by month for that side: shift leaders, areas, most overdue, trend (leaders) |
 | `/guest-recovery` | Guest Recovery list: still owed, recently handed over; search |
 | `/guest-recovery/new` | Log a guest's missing items and send them the link and QR |
 | `/guest-recovery/scan` | Scan a guest's QR in the app, or paste their link or code |
@@ -691,8 +716,9 @@ Discord:
 | `/guest-recovery/menu/settings` | Expiry days, Spotlight overseer and backup (`guest_recovery.manage`) |
 | `/guest-recovery/menu` | The recovery menu: add and hide items (`guest_recovery.manage`) |
 | `/recover/[token]` | Public guest page: items and QR code; leaders are sent to the redeem screen |
-| `/cleaning/items` | Cleaning master list by zone with due dots; planners review walkthrough drafts |
-| `/cleaning/walkthrough` | Walkthrough camera: photograph items, tag zone and cadence |
+| `/cleaning/[side]/items` | That side's cleaning master list by zone with due dots; planners review walkthrough drafts |
+| `/cleaning/[side]/items/[id]` | One item; an item on the other side redirects to its own side's URL |
+| `/cleaning/[side]/walkthrough` | Walkthrough camera for that side's zones: photograph items, tag zone and cadence |
 | `/setups` | Setup board (visual layout or list) by date/day-part; auto-place suggestions; create/assign/post; shift notes |
 | `/setups/templates` | Manage setup templates, groups, positions, and the store layout editor |
 | `/breaks` | Break manager: today's entitlements, sequence, authorize/start/complete, overdue alerts |

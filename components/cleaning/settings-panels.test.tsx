@@ -42,7 +42,7 @@ function capsMap(value = 2): Map<string, number> {
 
 describe("SettingsCapsGrid", () => {
   it("explains what a cap is and starts with Save off until something changes", () => {
-    render(<SettingsCapsGrid initial={buildCapsGrid(capsMap())} />);
+    render(<SettingsCapsGrid side="boh" initial={buildCapsGrid(capsMap())} />);
     expect(screen.getByText(/Most variable cleans the Thursday build puts in each half-day/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Save caps" })).toBeDisabled();
     // Six days, AM and PM each.
@@ -50,7 +50,7 @@ describe("SettingsCapsGrid", () => {
   });
 
   it("steps a slot, saves all twelve and refreshes", async () => {
-    render(<SettingsCapsGrid initial={buildCapsGrid(capsMap())} />);
+    render(<SettingsCapsGrid side="boh" initial={buildCapsGrid(capsMap())} />);
 
     fireEvent.click(screen.getByRole("button", { name: "More for PM on Thursday" }));
     fireEvent.click(screen.getByRole("button", { name: "Fewer for AM on Monday" }));
@@ -70,11 +70,20 @@ describe("SettingsCapsGrid", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Save caps" })).toBeDisabled());
   });
 
+  it("saves under the side it was opened for, and says so", async () => {
+    render(<SettingsCapsGrid side="foh" initial={buildCapsGrid(capsMap())} />);
+    expect(screen.getByText(/for\s+front of house only/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "More for AM on Monday" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save caps" }));
+    await waitFor(() => expect(refresh).toHaveBeenCalled());
+    expect(saveSlotCaps.mock.calls[0]![0]).toMatchObject({ side: "foh" });
+  });
+
   it("stops at 0 and at 20", () => {
     const caps = capsMap();
     caps.set("1|am", 0);
     caps.set("1|pm", 20);
-    render(<SettingsCapsGrid initial={buildCapsGrid(caps)} />);
+    render(<SettingsCapsGrid side="boh" initial={buildCapsGrid(caps)} />);
     expect(screen.getByRole("button", { name: "Fewer for AM on Monday" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "More for PM on Monday" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "More for AM on Monday" })).toBeEnabled();
@@ -82,7 +91,7 @@ describe("SettingsCapsGrid", () => {
 
   it("shows the server's message and keeps the edit when the save fails", async () => {
     saveSlotCaps.mockResolvedValue({ ok: false, error: "You don't have permission to do this." });
-    render(<SettingsCapsGrid initial={buildCapsGrid(capsMap())} />);
+    render(<SettingsCapsGrid side="boh" initial={buildCapsGrid(capsMap())} />);
     fireEvent.click(screen.getByRole("button", { name: "More for AM on Friday" }));
     fireEvent.click(screen.getByRole("button", { name: "Save caps" }));
 
@@ -138,13 +147,13 @@ const OPTIONS = [
 
 describe("SettingsCoordinators for a role-level planner", () => {
   it("lists the tagged people and flags an inactive one", () => {
-    render(<SettingsCoordinators coordinators={COORDINATORS} options={OPTIONS} canManage />);
+    render(<SettingsCoordinators side="boh" coordinators={COORDINATORS} options={OPTIONS} canManage />);
     expect(screen.getByText("Mariana")).toBeInTheDocument();
     expect(screen.getByText("Inactive")).toBeInTheDocument();
   });
 
   it("adds the picked person and clears the picker", async () => {
-    render(<SettingsCoordinators coordinators={COORDINATORS} options={OPTIONS} canManage />);
+    render(<SettingsCoordinators side="boh" coordinators={COORDINATORS} options={OPTIONS} canManage />);
     const add = screen.getByRole("button", { name: "Add" });
     expect(add).toBeDisabled();
 
@@ -152,15 +161,15 @@ describe("SettingsCoordinators for a role-level planner", () => {
     fireEvent.click(add);
 
     await waitFor(() => expect(refresh).toHaveBeenCalled());
-    expect(addCoordinator).toHaveBeenCalledWith({ userId: "u-eric" });
+    expect(addCoordinator).toHaveBeenCalledWith({ userId: "u-eric", side: "boh" });
     expect(screen.getByLabelText("Add a coordinator")).toHaveValue("");
   });
 
   it("asks before removing, and removes only after the yes", async () => {
-    render(<SettingsCoordinators coordinators={COORDINATORS} options={OPTIONS} canManage />);
+    render(<SettingsCoordinators side="boh" coordinators={COORDINATORS} options={OPTIONS} canManage />);
     fireEvent.click(screen.getByRole("button", { name: "Remove Mariana" }));
     expect(removeCoordinator).not.toHaveBeenCalled();
-    expect(screen.getByText(/Remove Mariana as a coordinator/)).toBeInTheDocument();
+    expect(screen.getByText(/Remove Mariana as a back of house coordinator/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Keep" }));
     expect(removeCoordinator).not.toHaveBeenCalled();
@@ -168,12 +177,12 @@ describe("SettingsCoordinators for a role-level planner", () => {
     fireEvent.click(screen.getByRole("button", { name: "Remove Mariana" }));
     fireEvent.click(screen.getByRole("button", { name: "Yes, remove" }));
     await waitFor(() => expect(refresh).toHaveBeenCalled());
-    expect(removeCoordinator).toHaveBeenCalledWith({ userId: "u-mariana" });
+    expect(removeCoordinator).toHaveBeenCalledWith({ userId: "u-mariana", side: "boh" });
   });
 
   it("shows the server's message when the add is refused", async () => {
     addCoordinator.mockResolvedValue({ ok: false, error: "You don't have permission to do this." });
-    render(<SettingsCoordinators coordinators={COORDINATORS} options={OPTIONS} canManage />);
+    render(<SettingsCoordinators side="boh" coordinators={COORDINATORS} options={OPTIONS} canManage />);
     fireEvent.change(screen.getByLabelText("Add a coordinator"), { target: { value: "u-eric" } });
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("You don't have permission to do this.");
@@ -181,20 +190,28 @@ describe("SettingsCoordinators for a role-level planner", () => {
   });
 
   it("says so when nobody is left to add", () => {
-    render(<SettingsCoordinators coordinators={COORDINATORS} options={[]} canManage />);
+    render(<SettingsCoordinators side="boh" coordinators={COORDINATORS} options={[]} canManage />);
     expect(screen.getByText(/already a coordinator/)).toBeInTheDocument();
     expect(screen.queryByLabelText("Add a coordinator")).not.toBeInTheDocument();
   });
 
+  it("tags and untags for the side it was opened for, and names the side", async () => {
+    render(<SettingsCoordinators side="foh" coordinators={COORDINATORS} options={OPTIONS} canManage />);
+    expect(screen.getByRole("heading", { name: "Front of house coordinators" })).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Add a coordinator"), { target: { value: "u-eric" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    await waitFor(() => expect(addCoordinator).toHaveBeenCalledWith({ userId: "u-eric", side: "foh" }));
+  });
+
   it("handles an empty list", () => {
-    render(<SettingsCoordinators coordinators={[]} options={OPTIONS} canManage />);
-    expect(screen.getByText("No coordinators yet.")).toBeInTheDocument();
+    render(<SettingsCoordinators side="boh" coordinators={[]} options={OPTIONS} canManage />);
+    expect(screen.getByText("No coordinators tagged for this side yet.")).toBeInTheDocument();
   });
 });
 
 describe("SettingsCoordinators for a tag-only coordinator", () => {
   it("is read only: no picker, no remove buttons, and it says who can change it", () => {
-    render(<SettingsCoordinators coordinators={COORDINATORS} options={[]} canManage={false} />);
+    render(<SettingsCoordinators side="boh" coordinators={COORDINATORS} options={[]} canManage={false} />);
     expect(screen.getByText("Mariana")).toBeInTheDocument();
     expect(screen.queryByLabelText("Add a coordinator")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /remove/i })).not.toBeInTheDocument();

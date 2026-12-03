@@ -3,7 +3,8 @@
 import { revalidatePath } from "next/cache";
 
 import type { ActionResult } from "@/app/(app)/cleaning/action-types";
-import { loadStoreClock, requireCleaningPlanner } from "@/app/(app)/cleaning/queries";
+import { loadStoreClock, requireCleaningPlanner, requirePlannerForAssignment } from "@/app/(app)/cleaning/queries";
+import { cleaningPaths } from "@/app/(app)/cleaning/sides";
 import { rejectCleanSchema } from "@/app/(app)/cleaning/validation";
 import { currentHalf, redoSlot } from "@/app/(app)/cleaning/week-logic";
 import { toActionError } from "@/lib/errors/action-error";
@@ -24,14 +25,19 @@ import { createClient } from "@/lib/supabase/server";
  *
  * Safe to tap twice: the second call finds the clean already rejected
  * ('already_rejected'), creates no second redo, and reports success, so a
- * retry after a lost response does not show an error for work that landed. requireCleaningPlanner is the
- * guard, and the function re-checks can_plan_cleaning() itself.
+ * retry after a lost response does not show an error for work that landed.
+ * requireCleaningPlanner is the first guard, then the clean's own side is read
+ * from the database and required (requirePlannerForAssignment); the function
+ * re-checks can_plan_cleaning_side() for that clean's side itself.
  */
 export async function rejectClean(input: { id: string; note: string }): Promise<ActionResult> {
   try {
     const supabase = await createClient();
     await requireCleaningPlanner(supabase);
     const { id, note } = rejectCleanSchema.parse(input);
+    if (!(await requirePlannerForAssignment(supabase, id))) {
+      return { ok: false, error: "That clean was not found. Refresh and try again." };
+    }
     const { today, timeOfDay } = await loadStoreClock(supabase);
     const slot = redoSlot(today, currentHalf(timeOfDay));
 
@@ -51,8 +57,7 @@ export async function rejectClean(input: { id: string; note: string }): Promise<
     }
     if (data !== "rejected" && data !== "already_rejected") return { ok: false, error: "Could not reject this clean. Try again." };
 
-    revalidatePath("/cleaning");
-    revalidatePath("/cleaning/week");
+    for (const path of cleaningPaths("", "week")) revalidatePath(path);
     return { ok: true, data: undefined };
   } catch (error) {
     return { ok: false, error: toActionError(error) };

@@ -1,9 +1,10 @@
+import { cleaningPath, type Side } from "@/app/(app)/cleaning/sides";
 import { firstName } from "@/app/(app)/cleaning/today-view";
 import { STORE_TIME_ZONE, formatStoreTime } from "@/lib/time";
 
 /**
  * Pure shaping for the found-and-fixed screen (docs/CLEANING-PLAN.md
- * "Screens": `/cleaning/finds`). Takes the rows plus the lookups the page
+ * "Screens": `/cleaning/[side]/finds`). Takes the rows plus the lookups the page
  * already loaded and returns what the screen draws, so wording, ordering and
  * who may do what are tested without Supabase or React.
  */
@@ -67,6 +68,8 @@ export interface FindsViewInput {
   /** Storage path to signed URL. */
   photoUrls: Map<string, string>;
   canPlan: boolean;
+  /** The side of the screen, so the "On the master list" link stays on it. */
+  side: Side;
 }
 
 /**
@@ -124,7 +127,8 @@ export function buildFindsView(input: FindsViewInput): FindCard[] {
       postedText: `Posted${when ? ` ${when}` : ""}${who ? ` by ${who}` : ""}`,
       photoUrl,
       photoMissing: !photoUrl,
-      itemHref: find.converted_item_id ? `/cleaning/items/${find.converted_item_id}` : null,
+      // The item page sends a planner to the right side if the item landed on the other one.
+      itemHref: find.converted_item_id ? cleaningPath(input.side, `items/${find.converted_item_id}`) : null,
       canConvert: input.canPlan && !converted,
       canDelete: input.canPlan && !converted,
     };

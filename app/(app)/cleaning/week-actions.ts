@@ -4,7 +4,13 @@ import { revalidatePath } from "next/cache";
 
 import type { ActionResult } from "@/app/(app)/cleaning/action-types";
 import { isUniqueViolation } from "@/app/(app)/cleaning/logic";
-import { loadStoreClock, requireCleaningPlanner } from "@/app/(app)/cleaning/queries";
+import {
+  loadStoreClock,
+  requireCleaningPlanner,
+  requirePlannerForAssignment,
+  requirePlannerForItem,
+} from "@/app/(app)/cleaning/queries";
+import { cleaningPaths } from "@/app/(app)/cleaning/sides";
 import {
   addCleanSchema,
   itemIdSchema,
@@ -15,23 +21,33 @@ import {
 import { buildCleaningWeek, type BuildResult } from "@/app/(app)/cleaning/week-build";
 import { addDays, boardWeekStart, type SlotHalf } from "@/app/(app)/cleaning/week-logic";
 import { toActionError } from "@/lib/errors/action-error";
-import { createClient } from "@/lib/supabase/server";
+import { createClient, createServiceRoleClient } from "@/lib/supabase/server";
 
 /**
  * Weekly board actions for planners (docs/CLEANING-PLAN.md "How a week
- * runs"). Every one runs requireCleaningPlanner first; RLS on
- * cleaning_assignments re-checks the same can_plan_cleaning() helper.
+ * runs"). Every one runs requireCleaningPlanner first, then reads the side of
+ * the clean or item it touches from the database and requires planning
+ * rights for that side (never a side sent by the browser). RLS on
+ * cleaning_assignments re-checks the same rule (can_plan_cleaning_side).
  */
 
 function revalidateBoard() {
-  revalidatePath("/cleaning");
-  revalidatePath("/cleaning/week");
+  for (const path of cleaningPaths("", "week")) revalidatePath(path);
 }
 
 /**
  * "Build now": the same build the hourly job runs Thursday night, for a
  * planner who wants the week before then (or the very first week). Safe to
  * tap twice; the second tap reports the week already built.
+ *
+ * The build places both sides' cleans in one pass (one week row, one claim),
+ * and a coordinator tagged for one side only is refused by row-level security
+ * on the other side's rows, which would fail the whole batch. So once the
+ * planner check has passed, the build runs with the service-role client, like
+ * the cron does. That grants no discretion over the other side: the build is
+ * deterministic (caps, due dates and the master list decide every placement),
+ * and the planner chooses nothing but the week, which is held to this week or
+ * next.
  */
 export async function buildWeekNow(input: { weekStart: string }): Promise<ActionResult<BuildResult>> {
   try {
@@ -40,7 +56,15 @@ export async function buildWeekNow(input: { weekStart: string }): Promise<Action
     const { weekStart } = weekStartSchema.parse(input);
     const { today, timeOfDay, timeZone } = await loadStoreClock(supabase);
 
-    const result = await buildCleaningWeek(supabase, { weekStart, today, timeOfDay, timeZone });
+    // Only this week or next, the two the hourly job itself builds. With the
+    // service role behind it, an open-ended week would let a coordinator of
+    // one side build the other side's board months ahead, from today's
+    // last-cleaned dates, and mark it built so the real build never runs.
+    if (weekStart > addDays(boardWeekStart(today), 7)) {
+      return { ok: false, error: BUILD_TOO_FAR };
+    }
+
+    const result = await buildCleaningWeek(createServiceRoleClient(), { weekStart, today, timeOfDay, timeZone });
     revalidateBoard();
     return { ok: true, data: result };
   } catch (error) {
@@ -48,10 +72,12 @@ export async function buildWeekNow(input: { weekStart: string }): Promise<Action
   }
 }
 
+const BUILD_TOO_FAR = "Only this week and next week can be built. Later weeks are built the Thursday before.";
 const ALREADY_THERE = "That item is already in that slot.";
 const GONE = "That clean is no longer on the board. Refresh and try again.";
 const CHANGED = "That clean changed while you were looking. Refresh and try again.";
 const PAST_DAY = "That day has already passed.";
+const NOT_ACTIVE = "That item isn't on the active list.";
 const BEFORE_THE_DAY = "Only a later day's clean can be moved, skipped or removed. Today's stays on the list.";
 
 type Client = Awaited<ReturnType<typeof createClient>>;
@@ -76,6 +102,7 @@ export async function moveClean(input: { id: string; date: string; half: SlotHal
     const supabase = await createClient();
     await requireCleaningPlanner(supabase);
     const { id, date, half } = moveCleanSchema.parse(input);
+    if (!(await requirePlannerForAssignment(supabase, id))) return { ok: false, error: GONE };
 
     const { data: row, error: loadError } = await supabase
       .from("cleaning_assignments")
@@ -122,6 +149,7 @@ export async function skipClean(input: { id: string; reason: string }): Promise<
     const supabase = await createClient();
     await requireCleaningPlanner(supabase);
     const { id, reason } = skipCleanSchema.parse(input);
+    if (!(await requirePlannerForAssignment(supabase, id))) return { ok: false, error: GONE };
     const { today } = await loadStoreClock(supabase);
 
     const { data: skipped, error } = await supabase
@@ -154,6 +182,7 @@ export async function unskipClean(input: { id: string }): Promise<ActionResult> 
     const supabase = await createClient();
     await requireCleaningPlanner(supabase);
     const { id } = itemIdSchema.parse(input);
+    if (!(await requirePlannerForAssignment(supabase, id))) return { ok: false, error: GONE };
     const { today } = await loadStoreClock(supabase);
 
     const { data: restored, error } = await supabase
@@ -189,6 +218,8 @@ export async function removeClean(input: { id: string }): Promise<ActionResult> 
     const supabase = await createClient();
     await requireCleaningPlanner(supabase);
     const { id } = itemIdSchema.parse(input);
+    // Already gone is what a double tap wants, so a missing clean is a success.
+    if (!(await requirePlannerForAssignment(supabase, id))) return { ok: true, data: undefined };
     const { today } = await loadStoreClock(supabase);
 
     const { data: removed, error } = await supabase
@@ -229,6 +260,7 @@ export async function addClean(input: { itemId: string; date: string; half: Slot
     const supabase = await createClient();
     await requireCleaningPlanner(supabase);
     const { itemId, date, half } = addCleanSchema.parse(input);
+    if (!(await requirePlannerForItem(supabase, itemId))) return { ok: false, error: NOT_ACTIVE };
     const { today } = await loadStoreClock(supabase);
     if (date < today) return { ok: false, error: PAST_DAY };
 
@@ -239,7 +271,7 @@ export async function addClean(input: { itemId: string; date: string; half: Slot
       .maybeSingle();
     if (itemError) return { ok: false, error: itemError.message };
     if (!item || item.status !== "active" || !item.zone?.active) {
-      return { ok: false, error: "That item isn't on the active list." };
+      return { ok: false, error: NOT_ACTIVE };
     }
 
     const weekStart = boardWeekStart(date);

@@ -95,14 +95,19 @@ describe("rangeNote and emptyMonthText", () => {
 
 describe("monthChips", () => {
   it("offers this month and the five before it, newest first, with the selected one lit", () => {
-    const chips = monthChips(TODAY, "2026-09");
+    const chips = monthChips(TODAY, "2026-09", "boh");
     expect(chips.map((c) => c.month)).toEqual(["2026-10", "2026-09", "2026-08", "2026-07", "2026-06", "2026-05"]);
     expect(chips.filter((c) => c.active).map((c) => c.month)).toEqual(["2026-09"]);
-    expect(chips[0]).toEqual({ month: "2026-10", label: "Oct 2026", href: "/cleaning/stats?month=2026-10", active: false });
+    expect(chips[0]).toEqual({ month: "2026-10", label: "Oct 2026", href: "/cleaning/boh/stats?month=2026-10", active: false });
+  });
+
+  it("keeps the month picker on the side it was opened from", () => {
+    const chips = monthChips(TODAY, "2026-10", "foh");
+    expect(chips.every((c) => c.href.startsWith("/cleaning/foh/stats?month="))).toBe(true);
   });
 
   it("adds a typed-in older month at the end so a chip is always lit", () => {
-    const chips = monthChips(TODAY, "2025-01");
+    const chips = monthChips(TODAY, "2025-01", "boh");
     expect(chips).toHaveLength(7);
     expect(chips.at(-1)).toMatchObject({ month: "2025-01", active: true });
   });
@@ -295,29 +300,37 @@ describe("overdueRows", () => {
     const rows = overdueRows([
       { id: "i1", name: "Vent above boards", zoneName: "Boards", nextDue: "2026-10-17", daysOverdue: 12, lastDone: "2026-10-03" },
       { id: "i2", name: "Mop sink", zoneName: "Dish to door", nextDue: "2026-10-28", daysOverdue: 1, lastDone: "2026-10-14" },
-    ]);
+    ], "boh");
     expect(rows[0]).toEqual({
       id: "i1",
       name: "Vent above boards",
       zoneName: "Boards",
-      href: "/cleaning/items/i1",
+      href: "/cleaning/boh/items/i1",
       badge: "12 days overdue",
       lastText: "Last cleaned Sat Oct 3",
     });
     expect(rows[1]!.badge).toBe("1 day overdue");
   });
 
+  it("links within the side the page is on", () => {
+    const [row] = overdueRows(
+      [{ id: "i9", name: "Lobby glass", zoneName: "Dining room", nextDue: null, daysOverdue: null, lastDone: null }],
+      "foh",
+    );
+    expect(row!.href).toBe("/cleaning/foh/items/i9");
+  });
+
   it("says never cleaned when there is no due date at all, without saying it twice", () => {
     const [row] = overdueRows([
       { id: "i3", name: "Fry vents", zoneName: "Machines", nextDue: null, daysOverdue: null, lastDone: null },
-    ]);
+    ], "boh");
     expect(row).toMatchObject({ badge: "Never cleaned", lastText: null });
   });
 
   it("shows a never-cleaned item with a start date as overdue and never cleaned", () => {
     const [row] = overdueRows([
       { id: "i4", name: "Freezer", zoneName: "Prep", nextDue: "2026-10-20", daysOverdue: 9, lastDone: null },
-    ]);
+    ], "boh");
     expect(row).toMatchObject({ badge: "9 days overdue", lastText: "Never cleaned" });
   });
 });

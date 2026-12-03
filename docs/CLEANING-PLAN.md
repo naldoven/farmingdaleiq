@@ -256,6 +256,34 @@ Staff asked to see what they are cleaning, not only its name. No migration.
   first with a row limit. If a page of rows comes back full, the items still without a
   photo are looked up one at a time, so Supabase's 1000-row cap cannot hide an item.
 
+## Front and back of house (approved 2026-12-02)
+
+The module was built for back of house. Front of house items joined the master list
+through the walkthrough (85 by December), but every screen except the print sheet mixed
+both sides, and both sides shared one cap grid, one coordinator list and one set of
+numbers. Store feedback: split everything by front and back, so each leader sees only
+their side. Migration `20261202000000_cleaning_sides.sql`.
+
+| Topic | Decision |
+|---|---|
+| Side | A clean's side is its area's side (`cleaning_zones.side`). It is never typed in and never taken from the browser. |
+| Menu | Two sections, "Cleaning: Back of house" and "Cleaning: Front of house". Each has Today, Week board, Found and fixed, Master list, Walkthrough and Stats. |
+| Routes | One set of screens with the side in the path: `/cleaning/boh/...` and `/cleaning/foh/...`. Old `/cleaning/...` links redirect to back of house. |
+| Who sees what | Any leader can open and complete cleans on either side. There is no per-person lock. |
+| Slot caps | One grid per side, so a front of house rotating clean never takes a back of house slot. Front of house started as a copy of the grid in force. |
+| Coordinators | Tagged per side. A coordinator plans only her side; the database refuses a move, skip, approval, reject or cap change on the other side even from a direct API call. Location Manager and Director plan both. Everyone tagged before the split kept both sides. |
+| Week | Still one week row and one build for the store. The build places each side's rotating cleans against that side's caps. "Build now" builds both sides, whoever taps it. |
+| Stats | Each section shows its own side: leaders, areas, most overdue, trend. Home keeps the whole-store trend and shows today's progress for each side. |
+| Alerts | The morning summary, the misses notice, the Saturday reminder and the Monday "week is live" post go out once per side. In-app notices go to that side's coordinators; with none tagged for a side, Location Manager and Director get them. Discord posts say which side in the title and use the same #cleaning routes. A side with nothing owed that day, no cleans on the week, or no items to plan posts nothing. Each side has its own once-a-day guard, so one side failing never blocks the other. |
+| Print | Prints the side in the path. The old Back/Front toggle on the print screen is gone; to print the other side, switch sides on the board first. |
+
+### Open: miss owner
+
+A missed clean is still stamped with the posted Morning or Closing Setup's shift leader,
+the same for both sides. In practice that is nobody: the store has not posted a Setup,
+so every miss so far reads "no owner". How each side's misses get an owner (a per-side
+owner grid in Cleaning settings, or leader fields on the Setup) waits on Naldo.
+
 ## Build phases
 
 **Phase 0, this week (no code):** add the Cleaning section and tables to

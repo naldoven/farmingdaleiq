@@ -4,13 +4,14 @@ import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 
 import type { ActionResult } from "@/app/(app)/cleaning/action-types";
+import { SIDE_LABEL, type Side } from "@/app/(app)/cleaning/sides";
 import { addCoordinator, removeCoordinator } from "@/app/(app)/cleaning/settings-actions";
 import type { CoordinatorOption, CoordinatorRow } from "@/app/(app)/cleaning/settings-view";
 import { SectionCard, StatusBadge } from "@/components/mobile";
 import { Button } from "@/components/ui/button";
 
 /**
- * Who holds the coordinator tag. Everyone with planning rights can see the
+ * Who holds the coordinator tag for ONE side. Everyone with planning rights can see the
  * list; only a role-level planner (Location Manager, Director) sees the add
  * and remove controls, because a coordinator must not hand the tag on. The
  * server actions and RLS enforce the same split, so hiding the controls here
@@ -20,10 +21,12 @@ export function SettingsCoordinators({
   coordinators,
   options,
   canManage,
+  side,
 }: {
   coordinators: CoordinatorRow[];
   options: CoordinatorOption[];
   canManage: boolean;
+  side: Side;
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -48,15 +51,15 @@ export function SettingsCoordinators({
   }
 
   return (
-    <SectionCard title="Cleaning coordinators">
+    <SectionCard title={`${SIDE_LABEL[side]} coordinators`}>
       <div className="flex flex-col gap-4">
         <p className="text-[14px] text-muted-ink">
-          Coordinators plan the week and approve new items. They keep their normal role.
-          Location Managers and Directors can always plan.
+          Coordinators plan this side&apos;s week and approve its new items. They keep their normal role. Someone
+          tagged here cannot change the other side. Location Managers and Directors always plan both.
         </p>
 
         {coordinators.length === 0 ? (
-          <p className="rounded-xl bg-secondary px-4 py-3 text-[14px] text-muted-ink">No coordinators yet.</p>
+          <p className="rounded-xl bg-secondary px-4 py-3 text-[14px] text-muted-ink">No coordinators tagged for this side yet.</p>
         ) : (
           <ul className="divide-y divide-line border-y border-line">
             {coordinators.map((person) => (
@@ -87,7 +90,7 @@ export function SettingsCoordinators({
                 {canManage && removing === person.userId ? (
                   <div className="flex flex-col gap-2">
                     <p className="text-[14px] font-medium text-ink">
-                      Remove {person.name} as a coordinator? They can no longer plan the week.
+                      Remove {person.name} as a {SIDE_LABEL[side].toLowerCase()} coordinator? They can no longer plan this side.
                     </p>
                     <div className="flex gap-2">
                       <Button
@@ -95,7 +98,7 @@ export function SettingsCoordinators({
                         className="h-11 flex-1 rounded-lg text-[15px]"
                         disabled={pending}
                         onClick={() =>
-                          run("remove", () => removeCoordinator({ userId: person.userId }), () => setRemoving(null))
+                          run("remove", () => removeCoordinator({ userId: person.userId, side }), () => setRemoving(null))
                         }
                       >
                         {busy === "remove" ? "Removing..." : "Yes, remove"}
@@ -118,7 +121,7 @@ export function SettingsCoordinators({
 
         {canManage ? (
           options.length === 0 ? (
-            <p className="text-[14px] text-muted-ink">Every active leader and trainer is already a coordinator.</p>
+            <p className="text-[14px] text-muted-ink">Every active leader and trainer is already a coordinator on this side.</p>
           ) : (
             <div className="flex flex-col gap-2">
               <label htmlFor="coordinator-picker" className="text-[13px] font-semibold text-ink">
@@ -143,7 +146,7 @@ export function SettingsCoordinators({
                 <Button
                   className="h-12 rounded-lg px-5 text-[15px]"
                   disabled={pending || selected === ""}
-                  onClick={() => run("add", () => addCoordinator({ userId: selected }), () => setSelected(""))}
+                  onClick={() => run("add", () => addCoordinator({ userId: selected, side }), () => setSelected(""))}
                 >
                   {busy === "add" ? "Adding..." : "Add"}
                 </Button>

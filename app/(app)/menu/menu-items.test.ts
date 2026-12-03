@@ -121,12 +121,18 @@ describe("menu data", () => {
       "ratings",
       "training",
       "waste",
-      "cleaning-today",
-      "cleaning-week",
-      "cleaning-finds",
-      "cleaning",
-      "cleaning-walkthrough",
-      "cleaning-stats",
+      "cleaning-boh-today",
+      "cleaning-boh-week",
+      "cleaning-boh-finds",
+      "cleaning-boh-items",
+      "cleaning-boh-walkthrough",
+      "cleaning-boh-stats",
+      "cleaning-foh-today",
+      "cleaning-foh-week",
+      "cleaning-foh-finds",
+      "cleaning-foh-items",
+      "cleaning-foh-walkthrough",
+      "cleaning-foh-stats",
       "accountability",
       "rewards",
       "tokens",
@@ -174,20 +180,27 @@ describe("menu data", () => {
     expect(keys).not.toContain("guest-recovery-menu");
   });
 
-  it("puts every Cleaning screen under its own Cleaning section with the same icon", () => {
+  it("puts every Cleaning screen under its side's Cleaning section with the same icon", () => {
     const cleaning = VIEW_ITEMS.filter((item) => item.key.startsWith("cleaning"));
-    expect(cleaning.map((item) => [item.key, item.href])).toEqual([
-      ["cleaning-today", "/cleaning"],
-      ["cleaning-week", "/cleaning/week"],
-      ["cleaning-finds", "/cleaning/finds"],
-      ["cleaning", "/cleaning/items"],
-      ["cleaning-walkthrough", "/cleaning/walkthrough"],
-      ["cleaning-stats", "/cleaning/stats"],
-    ]);
+    const rows = (side: string) => [
+      [`cleaning-${side}-today`, `/cleaning/${side}`],
+      [`cleaning-${side}-week`, `/cleaning/${side}/week`],
+      [`cleaning-${side}-finds`, `/cleaning/${side}/finds`],
+      [`cleaning-${side}-items`, `/cleaning/${side}/items`],
+      [`cleaning-${side}-walkthrough`, `/cleaning/${side}/walkthrough`],
+      [`cleaning-${side}-stats`, `/cleaning/${side}/stats`],
+    ];
+    expect(cleaning.map((item) => [item.key, item.href])).toEqual([...rows("boh"), ...rows("foh")]);
     for (const item of cleaning) {
-      expect(item.section, item.key).toBe("Cleaning");
+      expect(item.section, item.key).toBe(
+        item.href.startsWith("/cleaning/boh") ? "Cleaning: Back of house" : "Cleaning: Front of house",
+      );
       expect(item.icon, item.key).toBe("cleaning");
     }
+  });
+
+  it("lists the Back of house section before the Front of house one", () => {
+    expect(MENU_SECTIONS.indexOf("Cleaning: Back of house")).toBe(MENU_SECTIONS.indexOf("Cleaning: Front of house") - 1);
   });
 
   it("gates Cleaning on cleaning.complete, and Stats on cleaning.view_reports", () => {
@@ -197,7 +210,7 @@ describe("menu data", () => {
     const withReports = visibleViewItems(VIEW_ITEMS, { "cleaning.view_reports": true }).map((item) => item.key);
     for (const item of cleaning) {
       expect(without, item.key).not.toContain(item.key);
-      if (item.key === "cleaning-stats") {
+      if (item.key.endsWith("-stats")) {
         expect(withComplete, item.key).not.toContain(item.key);
         expect(withReports, item.key).toContain(item.key);
       } else {
@@ -259,8 +272,9 @@ describe("groupViewItems", () => {
 
   it("turns the module list into a handful of headings", () => {
     const grouped = groupViewItems(VIEW_ITEMS);
-    // Seven since Guest Recovery got its own heading (Naldo, 2026-11-02).
-    expect(grouped.length).toBeLessThanOrEqual(7);
+    // Eight since Cleaning split into one heading per side (Naldo, 2026-12-02);
+    // seven before that, when Guest Recovery got its own heading.
+    expect(grouped.length).toBeLessThanOrEqual(8);
   });
 
   it("drops a section whose modules are all gated away", () => {

@@ -4,6 +4,7 @@ import { useState, useTransition, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 
 import { updateItem } from "@/app/(app)/cleaning/actions";
+import { cleaningPath, type Side } from "@/app/(app)/cleaning/sides";
 import {
   ItemDetailsFields,
   toItemDetailsInput,
@@ -31,11 +32,14 @@ export function ItemEditor({
   status,
   initial,
   zones,
+  side,
 }: {
   id: string;
   status: "draft" | "active" | "retired";
   initial: ItemDetailsValue;
   zones: ItemDetailsZone[];
+  /** The side the page is on, for where a deleted draft sends you back to. */
+  side: Side;
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -113,7 +117,7 @@ export function ItemEditor({
             id={id}
             status={status}
             approveBlockedReason={dirty ? "Save your changes first." : undefined}
-            afterDeleteHref="/cleaning/items"
+            afterDeleteHref={cleaningPath(side, "items")}
           />
         </SectionCard>
       )}

@@ -37,6 +37,7 @@ function input(finds: FindLike[], overrides: Partial<FindsViewInput> = {}): Find
     people: new Map([["u-maria", "Maria Lopez"]]),
     photoUrls: new Map([["finds/f1.jpg", "https://signed/f1"]]),
     canPlan: false,
+    side: "boh",
     ...overrides,
   };
 }
@@ -115,7 +116,7 @@ describe("buildFindsView", () => {
 
   it("links a find that became an item to that item", () => {
     const [card] = buildFindsView(input([find({ converted_item_id: "item-9" })], { canPlan: true }));
-    expect(card!.itemHref).toBe("/cleaning/items/item-9");
+    expect(card!.itemHref).toBe("/cleaning/boh/items/item-9");
   });
 
   it("offers a planner Add and Delete on an unconverted find only", () => {

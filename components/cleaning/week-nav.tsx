@@ -1,5 +1,6 @@
 import Link from "next/link";
 
+import { cleaningPath, type Side } from "@/app/(app)/cleaning/sides";
 import { cn } from "@/lib/utils";
 
 /**
@@ -11,10 +12,12 @@ export function WeekNav({
   thisWeek,
   nextWeek,
   current,
+  side,
 }: {
   thisWeek: string;
   nextWeek: string;
   current: string;
+  side: Side;
 }) {
   const options = [
     { label: "This week", weekStart: thisWeek },
@@ -27,7 +30,7 @@ export function WeekNav({
         return (
           <Link
             key={option.weekStart}
-            href={`/cleaning/week?week=${option.weekStart}`}
+            href={cleaningPath(side, `week?week=${option.weekStart}`)}
             aria-current={active ? "page" : undefined}
             className={cn(
               "inline-flex min-h-11 flex-1 items-center justify-center rounded-full border px-4 text-[14px] font-semibold transition-colors",

@@ -1,10 +1,12 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import {
-  canPlanCleaning,
+  canPlanCleaningSide,
   loadSlotCaps,
   loadZones,
 } from "@/app/(app)/cleaning/queries";
+import { resolveSide } from "@/app/(app)/cleaning/side-route";
+import { SIDE_LABEL, zonesOnSide, type Side } from "@/app/(app)/cleaning/sides";
 import {
   buildCapsGrid,
   COORDINATOR_MAX_RANK,
@@ -14,6 +16,7 @@ import {
   type RoleLike,
 } from "@/app/(app)/cleaning/settings-view";
 import { SettingsCapsGrid } from "@/components/cleaning/settings-caps-grid";
+import { SideHeader } from "@/components/cleaning/side-header";
 import { SettingsCoordinators } from "@/components/cleaning/settings-coordinators";
 import { SettingsZones } from "@/components/cleaning/settings-zones";
 import { PermissionError, hasPermission } from "@/lib/auth/permissions";
@@ -21,11 +24,11 @@ import type { Database } from "@/lib/db/types";
 import { createClient } from "@/lib/supabase/server";
 
 /**
- * /cleaning/settings (docs/CLEANING-PLAN.md "Screens"): the slot-cap grid,
- * the zone switches and the coordinator tags. Planners only, and the tag
- * counts: a coordinator holds no cleaning.plan key but can plan. Adding and
- * removing coordinators needs the key itself, so for a tag-only coordinator
- * that card is read only.
+ * /cleaning/[side]/settings (docs/CLEANING-PLAN.md "Screens"): one side's
+ * slot-cap grid, zone switches and coordinator tags. Planners of this side
+ * only, and the tag counts: a coordinator holds no cleaning.plan key but can
+ * plan her side. Adding and removing coordinators needs the key itself, so for
+ * a tag-only coordinator that card is read only.
  *
  * Not in the nav; the week board links here.
  */
@@ -33,10 +36,10 @@ export const metadata = { title: "Cleaning settings" };
 
 type Client = SupabaseClient<Database>;
 
-async function loadCoordinatorData(supabase: Client, canManage: boolean) {
+async function loadCoordinatorData(supabase: Client, canManage: boolean, side: Side) {
   const [rolesResult, taggedResult] = await Promise.all([
     supabase.from("roles").select("id, name, rank"),
-    supabase.from("cleaning_coordinators").select("user_id").order("added_at"),
+    supabase.from("cleaning_coordinators").select("user_id").eq("side", side).order("added_at"),
   ]);
   if (rolesResult.error) throw new Error(`Could not load roles: ${rolesResult.error.message}`);
   if (taggedResult.error) throw new Error(`Could not load coordinators: ${taggedResult.error.message}`);
@@ -69,34 +72,41 @@ async function loadCoordinatorData(supabase: Client, canManage: boolean) {
   };
 }
 
-export default async function CleaningSettingsPage() {
+export default async function CleaningSettingsPage({ params }: { params: Promise<{ side: string }> }) {
+  const side = await resolveSide(params);
   const supabase = await createClient();
-  if (!(await canPlanCleaning(supabase))) {
+  if (!(await canPlanCleaningSide(supabase, side))) {
     // Same outcome as requirePermission: the (app) error boundary renders the
     // friendly "couldn't open this page" screen.
     throw new PermissionError("cleaning.plan");
   }
   const canManageCoordinators = await hasPermission("cleaning.plan");
 
-  const [zones, caps, people] = await Promise.all([
+  const [allZones, allCaps, people] = await Promise.all([
     loadZones(supabase),
     loadSlotCaps(supabase),
-    loadCoordinatorData(supabase, canManageCoordinators),
+    loadCoordinatorData(supabase, canManageCoordinators, side),
   ]);
+  const zones = zonesOnSide(allZones, side);
+  const caps = allCaps[side];
 
   return (
     <div className="mx-auto flex w-full max-w-2xl flex-col gap-4">
+      <SideHeader side={side} sub="week" />
       <div className="flex flex-col gap-1">
         <h1 className="text-[30px] font-bold leading-tight text-ink">Cleaning settings</h1>
-        <p className="text-[15px] text-muted-ink">How many cleans the weekly build places, and who plans.</p>
+        <p className="text-[15px] text-muted-ink">
+          {SIDE_LABEL[side]}: how many cleans the weekly build places, and who plans.
+        </p>
       </div>
 
-      <SettingsCapsGrid initial={buildCapsGrid(caps)} />
+      <SettingsCapsGrid initial={buildCapsGrid(caps)} side={side} />
       <SettingsZones zones={zones} />
       <SettingsCoordinators
         coordinators={people.coordinators}
         options={people.options}
         canManage={canManageCoordinators}
+        side={side}
       />
     </div>
   );
