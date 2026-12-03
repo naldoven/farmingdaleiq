@@ -129,11 +129,14 @@ export function WalkthroughCamera({
   items,
   exitHref,
   userId,
+  presetItemId = null,
 }: {
   zones: WalkthroughZone[];
   items: WalkthroughItem[];
   exitHref: string;
   userId: string;
+  /** The master-list "Add photo" link: the first shot attaches to this item. */
+  presetItemId?: string | null;
 }) {
   const router = useRouter();
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -143,7 +146,11 @@ export function WalkthroughCamera({
   const timersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const shotsRef = useRef<Shot[]>([]);
 
-  const [zoneId, setZoneId] = useState(zones[0]?.id ?? "");
+  const presetItem = presetItemId ? (items.find((i) => i.id === presetItemId) ?? null) : null;
+  // Only the first shot is preselected. Later shots of the same walk are
+  // usually other items, so repeating the preset would mislabel them.
+  const presetRef = useRef(presetItem);
+  const [zoneId, setZoneId] = useState(presetItem?.zone_id ?? zones[0]?.id ?? "");
   const [shots, setShots] = useState<Shot[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [queueOpen, setQueueOpen] = useState(false);
@@ -151,7 +158,9 @@ export function WalkthroughCamera({
   // Bumped to restart the camera when its stream has ended.
   const [cameraKey, setCameraKey] = useState(0);
   const [flash, setFlash] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(
+    presetItem ? `Photo for ${presetItem.name}. Shoot it, then save.` : null,
+  );
 
   useEffect(() => {
     shotsRef.current = shots;
@@ -394,11 +403,13 @@ export function WalkthroughCamera({
   }, []);
 
   function defaultForm(source: CaptureSource): ShotForm {
+    const preset = presetRef.current;
+    presetRef.current = null;
     return {
-      mode: "new",
-      details: emptyItemDetails(zoneId),
-      existingItemId: null,
-      existingItemName: null,
+      mode: preset ? "existing" : "new",
+      details: emptyItemDetails(preset?.zone_id ?? zoneId),
+      existingItemId: preset?.id ?? null,
+      existingItemName: preset?.name ?? null,
       markup: null,
       captureSource: source,
     };

@@ -11,7 +11,10 @@ import {
   weekDays,
   type BoardCard,
 } from "@/app/(app)/cleaning/board-view";
+import { imageLabel } from "@/app/(app)/cleaning/logic";
 import { moveClean, removeClean, skipClean, unskipClean } from "@/app/(app)/cleaning/week-actions";
+import { PhotoWithMarkup } from "@/components/cleaning/photo-with-markup";
+import { imageNote } from "@/components/cleaning/reference-photo";
 import { ChipRow, FilterChip } from "@/components/mobile";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -88,6 +91,21 @@ export function WeekCardSheet({
             {card.zoneName} zone, {card.half.toUpperCase()}
           </DialogDescription>
         </DialogHeader>
+
+        {card.image.image ? (
+          <figure className="flex items-center gap-3">
+            <PhotoWithMarkup
+              className="w-[140px] shrink-0"
+              src={card.image.image.url}
+              markup={card.image.image.markup}
+              alt={`${imageLabel(card.image.image.kind)} photo of ${card.name}`}
+            />
+            <figcaption className="text-[13px] text-muted-ink">
+              <span className="font-semibold text-ink">{imageLabel(card.image.image.kind)}.</span>{" "}
+              {imageNote(card.image.image.kind)}
+            </figcaption>
+          </figure>
+        ) : null}
 
         {isRestorable(card) ? (
           <div className="flex flex-col gap-3">

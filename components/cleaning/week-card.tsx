@@ -1,6 +1,7 @@
 import { ChevronRight } from "lucide-react";
 
 import { statusInfo, type BoardCard } from "@/app/(app)/cleaning/board-view";
+import { ReferenceThumb } from "@/components/cleaning/reference-photo";
 import { StatusBadge } from "@/components/mobile";
 import { cn } from "@/lib/utils";
 
@@ -19,6 +20,11 @@ export function ZoneDot({ color }: { color: string }) {
  * (Carried over, Redo, Added, Skipped: reason) and status. With `onOpen` the
  * whole card is a button, the 44px+ target a gloved or rushed thumb needs; a
  * read-only card is plain text.
+ *
+ * The item's picture sits on the left. On a tappable card it is not its own
+ * button (a button inside a button is invalid and the whole card already opens
+ * the options sheet, which shows the picture larger); on a read-only card a
+ * tap enlarges it.
  */
 export function WeekCard({ card, onOpen }: { card: BoardCard; onOpen?: () => void }) {
   const status = statusInfo(card.status);
@@ -26,6 +32,7 @@ export function WeekCard({ card, onOpen }: { card: BoardCard; onOpen?: () => voi
 
   const body = (
     <>
+      <ReferenceThumb item={card.image} itemName={card.name} interactive={!onOpen} />
       <span className="flex min-w-0 flex-1 flex-col gap-1">
         <span className="flex items-center gap-2 text-[13px] text-muted-ink">
           <ZoneDot color={card.zoneColor} />

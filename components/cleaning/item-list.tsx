@@ -2,13 +2,14 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { ChevronRight } from "lucide-react";
+import { Camera, ChevronRight } from "lucide-react";
 
 import { groupByZone, type MarkupData } from "@/app/(app)/cleaning/logic";
 import type { DueState } from "@/app/(app)/cleaning/week-logic";
 import { ItemActions } from "@/components/cleaning/item-actions";
 import { PhotoWithMarkup } from "@/components/cleaning/photo-with-markup";
 import { ChipRow, FilterChip, SectionCard, StatusBadge } from "@/components/mobile";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 export interface ItemListZone {
@@ -32,6 +33,8 @@ export interface ItemListRow {
   /** A photo row exists but its signed URL did not come back. */
   photoMissing: boolean;
   markup: MarkupData | null;
+  /** Active item with no reference photo yet: the "Needs photo" filter's rows. */
+  needsPhoto: boolean;
   /**
    * Master-list audit view (plan "How a week runs" step 6). The dot is for
    * active variables only; dueLabel is "Next due <date>" or "Due now".
@@ -60,7 +63,7 @@ function ZoneDot({ color }: { color: string }) {
   );
 }
 
-function Row({ row, canPlan }: { row: ItemListRow; canPlan: boolean }) {
+function Row({ row, canPlan, showAddPhoto }: { row: ItemListRow; canPlan: boolean; showAddPhoto: boolean }) {
   return (
     <li className="flex flex-col gap-3 px-4 py-3">
       <Link href={`/cleaning/items/${row.id}`} className="flex items-start gap-3">
@@ -97,6 +100,15 @@ function Row({ row, canPlan }: { row: ItemListRow; canPlan: boolean }) {
         <ChevronRight className="mt-1 h-5 w-5 shrink-0 text-muted-ink" aria-hidden="true" />
       </Link>
       {canPlan && row.status === "draft" ? <ItemActions id={row.id} status="draft" /> : null}
+      {showAddPhoto && row.needsPhoto ? (
+        <Button asChild variant="outline" className="h-12 w-full rounded-lg text-[16px]">
+          {/* The walkthrough camera opens already pointed at this item, so the photo lands on it. */}
+          <Link href={`/cleaning/walkthrough?item=${row.id}`} aria-label={`Add photo: ${row.name}`}>
+            <Camera className="size-5" aria-hidden="true" />
+            Add photo
+          </Link>
+        </Button>
+      ) : null}
     </li>
   );
 }
@@ -107,12 +119,14 @@ function Section({
   zones,
   rows,
   canPlan,
+  showAddPhoto,
 }: {
   title: string;
   count: number;
   zones: ItemListZone[];
   rows: ItemListRow[];
   canPlan: boolean;
+  showAddPhoto: boolean;
 }) {
   if (rows.length === 0) return null;
   return (
@@ -130,7 +144,7 @@ function Section({
           <SectionCard flush>
             <ul className="divide-y divide-line">
               {zoneRows.map((row) => (
-                <Row key={row.id} row={row} canPlan={canPlan} />
+                <Row key={row.id} row={row} canPlan={canPlan} showAddPhoto={showAddPhoto} />
               ))}
             </ul>
           </SectionCard>
@@ -156,18 +170,37 @@ export function ItemList({
   canPlan: boolean;
 }) {
   const [zoneId, setZoneId] = useState<string | null>(null);
+  const [needsPhotoOnly, setNeedsPhotoOnly] = useState(false);
 
   // A chip for a zone with nothing in it would only lead to an empty screen.
   const zoneCounts = new Map<string, number>();
   for (const row of rows) zoneCounts.set(row.zone_id, (zoneCounts.get(row.zone_id) ?? 0) + 1);
   const chipZones = zones.filter((zone) => zoneCounts.has(zone.id));
 
-  const visible = zoneId ? rows.filter((row) => row.zone_id === zoneId) : rows;
+  // Counted across every zone, like the zone chips, so the number does not
+  // jump when a zone is picked.
+  const needsPhotoCount = rows.filter((row) => row.needsPhoto).length;
+
+  const visible = rows.filter(
+    (row) => (!zoneId || row.zone_id === zoneId) && (!needsPhotoOnly || row.needsPhoto),
+  );
   const drafts = visible.filter((row) => row.status === "draft");
   const active = visible.filter((row) => row.status === "active");
 
   return (
     <div className="flex flex-col gap-5">
+      {needsPhotoCount > 0 || needsPhotoOnly ? (
+        <FilterChip
+          className="min-h-11 self-start px-4 text-[14px]"
+          activeColor="accent"
+          active={needsPhotoOnly}
+          onClick={() => setNeedsPhotoOnly((on) => !on)}
+        >
+          <Camera className="size-4" aria-hidden="true" />
+          Needs photo {needsPhotoCount}
+        </FilterChip>
+      ) : null}
+
       {chipZones.length > 1 ? (
         <ChipRow role="group" aria-label="Filter by zone">
           <FilterChip className="min-h-11 px-4 text-[14px]" active={zoneId === null} onClick={() => setZoneId(null)}>
@@ -189,12 +222,16 @@ export function ItemList({
 
       {visible.length === 0 ? (
         <p className="rounded-2xl border border-line bg-card p-6 text-center text-[15px] text-muted-ink shadow-card">
-          {rows.length === 0 ? "No items yet." : "Nothing in this zone."}
+          {rows.length === 0
+            ? "No items yet."
+            : needsPhotoOnly
+              ? "Every active item here has a photo."
+              : "Nothing in this zone."}
         </p>
       ) : null}
 
-      <Section title="Drafts to review" count={drafts.length} zones={zones} rows={drafts} canPlan={canPlan} />
-      <Section title="Active" count={active.length} zones={zones} rows={active} canPlan={canPlan} />
+      <Section title="Drafts to review" count={drafts.length} zones={zones} rows={drafts} canPlan={canPlan} showAddPhoto={false} />
+      <Section title="Active" count={active.length} zones={zones} rows={active} canPlan={canPlan} showAddPhoto={needsPhotoOnly} />
     </div>
   );
 }

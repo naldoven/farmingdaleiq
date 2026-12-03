@@ -1,15 +1,19 @@
 import { describe, expect, it } from "vitest";
 
-import type { ItemRow, PhotoRow } from "@/app/(app)/cleaning/queries";
+import type { ItemImageSources, ItemRow, PhotoRow } from "@/app/(app)/cleaning/queries";
 import {
+  buildItemImages,
   chunk,
   dueContext,
+  imagePaths,
+  latestAcceptedPhotos,
   isUuid,
   itemCadence,
   itemDueFields,
   itemToDetailsValue,
   parseMarkup,
   toListRows,
+  type AcceptedCleanRow,
 } from "@/app/(app)/cleaning/items/view";
 
 const ITEM: ItemRow = {
@@ -108,6 +112,7 @@ describe("toListRows", () => {
         photoUrl: "https://signed.test/p.jpg",
         photoMissing: false,
         markup: { strokes: [{ points: [[0.1, 0.1], [0.2, 0.2]] }] },
+        needsPhoto: false,
         dueState: null,
         dueStateText: null,
         dueLabel: null,
@@ -282,5 +287,121 @@ describe("chunk", () => {
     expect(chunk([1, 2, 3, 4, 5], 2)).toEqual([[1, 2], [3, 4], [5]]);
     expect(chunk([1, 2], 2)).toEqual([[1, 2]]);
     expect(chunk([], 2)).toEqual([]);
+  });
+});
+
+describe("toListRows needsPhoto", () => {
+  const ACTIVE: ItemRow = { ...ITEM, status: "active" };
+
+  it("flags an active item with no photo row", () => {
+    expect(toListRows([ACTIVE], new Map(), new Map(), NO_HISTORY)[0]!.needsPhoto).toBe(true);
+  });
+
+  it("does not flag an active item that has a photo, even when its URL did not sign", () => {
+    const withPhoto = new Map([[ITEM.id, PHOTO]]);
+    expect(toListRows([ACTIVE], withPhoto, new Map(), NO_HISTORY)[0]!.needsPhoto).toBe(false);
+    expect(toListRows([ACTIVE], withPhoto, new Map([[PHOTO.storage_path, "https://s/p.jpg"]]), NO_HISTORY)[0]!.needsPhoto).toBe(false);
+  });
+
+  it("never flags a draft", () => {
+    expect(toListRows([{ ...ITEM, status: "draft" }], new Map(), new Map(), NO_HISTORY)[0]!.needsPhoto).toBe(false);
+  });
+});
+
+function done(over: Partial<AcceptedCleanRow> = {}): AcceptedCleanRow {
+  return {
+    item_id: "i1",
+    photo_path: "done/a.jpg",
+    completed_at: "2026-10-27T15:00:00Z",
+    status: "done",
+    rejected_at: null,
+    ...over,
+  };
+}
+
+describe("latestAcceptedPhotos", () => {
+  it("takes the newest accepted clean per item, whatever the row order", () => {
+    const rows = [
+      done({ photo_path: "done/old.jpg", completed_at: "2026-10-20T15:00:00Z" }),
+      done({ photo_path: "done/new.jpg", completed_at: "2026-10-27T15:00:00Z" }),
+      done({ photo_path: "done/mid.jpg", completed_at: "2026-10-23T15:00:00Z" }),
+      done({ item_id: "i2", photo_path: "done/other.jpg" }),
+    ];
+    expect(latestAcceptedPhotos(rows)).toEqual(
+      new Map([
+        ["i1", "done/new.jpg"],
+        ["i2", "done/other.jpg"],
+      ]),
+    );
+  });
+
+  it("never uses a 'checked, not needed' photo, even when it is the newest", () => {
+    const rows = [
+      done({ photo_path: "done/real.jpg", completed_at: "2026-10-20T15:00:00Z" }),
+      done({ photo_path: "done/nope.jpg", completed_at: "2026-10-27T15:00:00Z", status: "not_needed" }),
+    ];
+    expect(latestAcceptedPhotos(rows).get("i1")).toBe("done/real.jpg");
+  });
+
+  it("skips rejected cleans, missing photos and missing completion times", () => {
+    const rows = [
+      done({ photo_path: "done/rejected.jpg", rejected_at: "2026-10-28T01:00:00Z" }),
+      done({ photo_path: null }),
+      done({ photo_path: "done/untimed.jpg", completed_at: null }),
+      done({ photo_path: "done/missed.jpg", status: "missed" }),
+    ];
+    expect(latestAcceptedPhotos(rows).size).toBe(0);
+  });
+});
+
+describe("item pictures", () => {
+  const REF_PATH = PHOTO.storage_path;
+  const sources: ItemImageSources = {
+    reference: new Map([["has-ref", PHOTO]]),
+    fallback: new Map([
+      ["no-ref", "done/last.jpg"],
+      ["no-ref-unsigned", "done/lost.jpg"],
+    ]),
+  };
+  const signed = new Map([
+    [REF_PATH, "https://signed/ref.jpg"],
+    ["done/last.jpg", "https://signed/last.jpg"],
+  ]);
+  const ids = ["has-ref", "no-ref", "no-ref-unsigned", "nothing"];
+
+  it("uses the reference photo with its markup when there is one", () => {
+    expect(buildItemImages(ids, sources, signed).get("has-ref")).toEqual({
+      image: {
+        url: "https://signed/ref.jpg",
+        markup: { strokes: [{ points: [[0.1, 0.1], [0.2, 0.2]] }] },
+        kind: "reference",
+      },
+      unavailable: false,
+    });
+  });
+
+  it("falls back to the last clean, labelled as one, and without markup", () => {
+    expect(buildItemImages(ids, sources, signed).get("no-ref")).toEqual({
+      image: { url: "https://signed/last.jpg", markup: null, kind: "last_clean" },
+      unavailable: false,
+    });
+  });
+
+  it("shows nothing for an item with neither", () => {
+    expect(buildItemImages(ids, sources, signed).get("nothing")).toEqual({ image: null, unavailable: false });
+  });
+
+  it("says unavailable when a photo exists but did not sign, and never swaps the label", () => {
+    expect(buildItemImages(ids, sources, signed).get("no-ref-unsigned")).toEqual({ image: null, unavailable: true });
+    const unsignedRef = buildItemImages(["has-ref"], sources, new Map([["done/last.jpg", "x"]]));
+    expect(unsignedRef.get("has-ref")).toEqual({ image: null, unavailable: true });
+  });
+
+  it("lists every path to sign once", () => {
+    const twice: ItemImageSources = {
+      reference: sources.reference,
+      fallback: new Map([...sources.fallback, ["also", REF_PATH]]),
+    };
+    expect(imagePaths(twice).sort()).toEqual([REF_PATH, "done/last.jpg", "done/lost.jpg"].sort());
   });
 });

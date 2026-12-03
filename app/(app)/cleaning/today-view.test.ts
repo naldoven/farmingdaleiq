@@ -419,3 +419,35 @@ describe("still open from last night", () => {
     expect(buildTodayView(input([row("a")], [item("a")])).stillOpen).toEqual([]);
   });
 });
+
+describe("item pictures on cards", () => {
+  const image = { image: { url: "https://signed/ref.jpg", markup: null, kind: "reference" as const }, unavailable: false };
+
+  it("attaches each item's picture to its card, in every section", () => {
+    const rows = [row("a"), row("b", { half: "pm" }), row("c", { date: THU })];
+    const view = buildTodayView(
+      input(rows, [item("a"), item("b"), item("c")], { images: new Map([["a", image], ["c", image]]) }),
+    );
+    expect(view.am[0]!.reference).toEqual(image);
+    expect(view.pm[0]!.reference).toEqual({ image: null, unavailable: false });
+    expect(view.later[0]!.cards[0]!.reference).toEqual(image);
+  });
+
+  it("keeps the after-photo separate from the reference on a done clean", () => {
+    const done = row("a", { status: "done", photo_path: "done/a.jpg" });
+    const view = buildTodayView(
+      input([done], [item("a")], {
+        images: new Map([["a", image]]),
+        photoUrls: new Map([["done/a.jpg", "https://signed/after.jpg"]]),
+      }),
+    );
+    expect(view.am[0]).toMatchObject({ photoUrl: "https://signed/after.jpg" });
+    expect(view.am[0]!.reference.image?.url).toBe("https://signed/ref.jpg");
+  });
+
+  it("gives still-open cards their picture too", () => {
+    const open = row("a", { date: "2026-10-27" });
+    const view = buildTodayView(input([], [item("a")], { stillOpen: [open], images: new Map([["a", image]]) }));
+    expect(view.stillOpen[0]!.reference).toEqual(image);
+  });
+});

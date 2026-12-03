@@ -4,6 +4,7 @@ import { PermissionError } from "@/lib/auth/permissions";
 import type { Database } from "@/lib/db/types";
 import { storeLocalNow } from "@/app/(app)/checklists/logic";
 import { PHOTO_BUCKET } from "@/app/(app)/cleaning/constants";
+import { chunk, latestAcceptedPhotos, type AcceptedCleanRow } from "@/app/(app)/cleaning/items/view";
 import { addDays, lastDoneDates } from "@/app/(app)/cleaning/week-logic";
 
 type Client = SupabaseClient<Database>;
@@ -64,6 +65,83 @@ export async function loadLatestPhotos(supabase: Client, itemIds: string[]): Pro
     if (!latest.has(photo.item_id)) latest.set(photo.item_id, photo);
   }
   return latest;
+}
+
+/** Items per `.in()` call, so a few hundred uuids never pass the gateway's URL limit. */
+const ID_BATCH = 100;
+
+/** Same shape as one page of Supabase rows; a full page may have been cut off. */
+const ACCEPTED_PAGE = 1000;
+
+const ACCEPTED_COLUMNS = "item_id, photo_path, completed_at, status, rejected_at";
+
+async function selectAccepted(supabase: Client, itemIds: string[], limit: number): Promise<AcceptedCleanRow[]> {
+  // completed_at must be non-null here: Postgres sorts nulls FIRST on a
+  // descending order, which would put a null ahead of every real clean.
+  const { data, error } = await supabase
+    .from("cleaning_assignments")
+    .select(ACCEPTED_COLUMNS)
+    .in("item_id", itemIds)
+    .eq("status", "done")
+    .is("rejected_at", null)
+    .not("photo_path", "is", null)
+    .not("completed_at", "is", null)
+    .order("completed_at", { ascending: false })
+    .limit(limit);
+  if (error) throw new Error(`Could not load earlier clean photos: ${error.message}`);
+  return data ?? [];
+}
+
+/**
+ * Newest accepted after-photo per item (status done, not rejected, has a
+ * photo; a "checked, not needed" shot is never used because it shows a spot
+ * that needed nothing). Meant for the few items that have no reference photo:
+ * the caller passes only those ids.
+ *
+ * Bounded on purpose. A daily constant piles up a row a day, so asking for
+ * every clean of 35 items could pass Supabase's silent 1000-row cap. Each
+ * batch asks newest first and, when the page comes back full (so older rows
+ * may be hidden), looks up the still-unresolved items one at a time with
+ * limit 1. Rows returned per call never exceed 1000.
+ */
+export async function loadLatestAcceptedCleanPhotos(
+  supabase: Client,
+  itemIds: string[],
+): Promise<Map<string, string>> {
+  const found = new Map<string, string>();
+  for (const ids of chunk(itemIds, ID_BATCH)) {
+    const rows = await selectAccepted(supabase, ids, ACCEPTED_PAGE);
+    for (const [itemId, path] of latestAcceptedPhotos(rows)) found.set(itemId, path);
+    if (rows.length < ACCEPTED_PAGE) continue;
+    const unresolved = ids.filter((id) => !found.has(id));
+    const singles = await Promise.all(unresolved.map((id) => selectAccepted(supabase, [id], 1)));
+    for (const [itemId, path] of latestAcceptedPhotos(singles.flat())) found.set(itemId, path);
+  }
+  return found;
+}
+
+/** Where each item's picture comes from, before signing. */
+export interface ItemImageSources {
+  reference: Map<string, PhotoRow>;
+  /** Item id to the storage path of its latest accepted after-photo. Only items with no reference. */
+  fallback: Map<string, string>;
+}
+
+/**
+ * Reference photo per item, then the last-clean fallback for the items that
+ * have none. The caller signs `imagePaths(...)` together with the rest of the
+ * page's photos in one signPhotoUrls call.
+ */
+export async function loadItemImageSources(supabase: Client, itemIds: string[]): Promise<ItemImageSources> {
+  const ids = [...new Set(itemIds)];
+  const reference = new Map<string, PhotoRow>();
+  const batches = await Promise.all(chunk(ids, ID_BATCH).map((batch) => loadLatestPhotos(supabase, batch)));
+  for (const batch of batches) for (const [itemId, photo] of batch) reference.set(itemId, photo);
+  const fallback = await loadLatestAcceptedCleanPhotos(
+    supabase,
+    ids.filter((id) => !reference.has(id)),
+  );
+  return { reference, fallback };
 }
 
 /**

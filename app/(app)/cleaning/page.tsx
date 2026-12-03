@@ -1,5 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
+import { buildItemImages, imagePaths } from "@/app/(app)/cleaning/items/view";
 import {
   buildTodayView,
   missingSourceIds,
@@ -9,6 +10,7 @@ import {
 } from "@/app/(app)/cleaning/today-view";
 import {
   canPlanCleaning,
+  loadItemImageSources,
   loadItems,
   loadStoreClock,
   loadWeek,
@@ -101,13 +103,18 @@ export default async function CleaningTodayPage() {
   const shown = visibleAssignments(today, assignments);
   const completerIds = [...new Set(shown.map((row) => row.completed_by).filter((id): id is string => Boolean(id)))];
   const photoPaths = shown.map((row) => row.photo_path).filter((path): path is string => Boolean(path));
-  const [earlier, people, photoUrls] = await Promise.all([
+  // Pictures for every clean on screen. Fallback lookups only run for items
+  // with no reference photo (loadItemImageSources), so the query stays small.
+  const imageItemIds = [...new Set([...shown, ...stillOpen].map((row) => row.item_id))];
+  const [earlier, people, imageSources] = await Promise.all([
     loadSourceRows(supabase, missingSourceIds([...shown, ...stillOpen], assignments)),
     loadNames(supabase, completerIds),
-    // One batched call for the whole page; per-photo signing dropped results
-    // under load in the Quote Tool (see signPhotoUrls).
-    signPhotoUrls(supabase, photoPaths),
+    loadItemImageSources(supabase, imageItemIds),
   ]);
+  // ONE batched signing call for the whole page: after-photos and item
+  // pictures together. Per-photo signing dropped results under load in the
+  // Quote Tool (see signPhotoUrls).
+  const photoUrls = await signPhotoUrls(supabase, [...new Set([...photoPaths, ...imagePaths(imageSources)])]);
 
   const sources = new Map<string, SourceInfo>(earlier);
   for (const row of assignments) sources.set(row.id, { date: row.date, reject_note: row.reject_note });
@@ -119,6 +126,7 @@ export default async function CleaningTodayPage() {
     zones: new Map(zones.map((zone) => [zone.id, zone])),
     people,
     photoUrls,
+    images: buildItemImages(imageItemIds, imageSources, photoUrls),
     sources,
     canPlan,
     stillOpen,

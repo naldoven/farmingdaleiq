@@ -1,3 +1,4 @@
+import { NO_IMAGE, type ItemImage } from "@/app/(app)/cleaning/logic";
 import { addDays, isoWeekday, type SlotHalf } from "@/app/(app)/cleaning/week-logic";
 import { formatStoreTime } from "@/lib/time";
 
@@ -75,9 +76,12 @@ export interface TodayCard {
   statusTone: StatusTone;
   /** Who and when, under "Checked, not needed". */
   detailText: string | null;
+  /** The AFTER photo, once the clean is done. */
   photoUrl: string | null;
   /** The clean has a photo but its signed URL did not come back. */
   photoMissing: boolean;
+  /** The item's reference photo, or its last accepted clean when it has none (see buildItemImages). */
+  reference: ItemImage;
   /** "Rejected: <note>" once a planner has sent it back. */
   rejectedText: string | null;
   canReject: boolean;
@@ -119,6 +123,8 @@ export interface TodayViewInput {
   people: Map<string, string>;
   /** Storage path to signed URL. */
   photoUrls: Map<string, string>;
+  /** Item id to its reference picture. Missing entries show no picture. */
+  images?: Map<string, ItemImage>;
   /** Keyed by the assignment id a carry-over or redo points back to. */
   sources: Map<string, SourceInfo>;
   canPlan: boolean;
@@ -280,6 +286,7 @@ function toCard(entry: Entry, input: TodayViewInput, interactive: boolean): Toda
     ...statusFor(row, input.people),
     photoUrl,
     photoMissing: hasPhoto && !photoUrl,
+    reference: input.images?.get(row.item_id) ?? NO_IMAGE,
     rejectedText: rejected ? `Rejected: ${row.reject_note?.trim() || "sent back for a redo"}` : null,
     canReject: input.canPlan && interactive && (status === "done" || status === "not_needed") && !rejected,
   };
