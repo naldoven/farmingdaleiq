@@ -15,6 +15,14 @@ import { isDiscordUserId } from "@/lib/discord/user-id";
  * cookie is not reliable for that in an installed PWA (iOS keeps them for
  * weeks), so a fixed 12 hour window stands in for "next login".
  */
+/**
+ * Switch for the whole first-login Discord step. Off since 2026-12-02 at
+ * Naldo's ask: the store is not ready to move staff onto Discord yet, so new
+ * people go straight into the app. Set it back to true to bring the step (and
+ * its line in the first-shift guide) back. Nothing else needs to change.
+ */
+export const DISCORD_LINK_STEP_ON = false;
+
 export const DISCORD_LINK_SKIP_COOKIE = "fiq_discord_link_skip";
 export const DISCORD_LINK_SKIP_MAX_AGE_SECONDS = 12 * 60 * 60;
 

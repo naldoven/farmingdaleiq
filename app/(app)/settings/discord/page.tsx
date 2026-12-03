@@ -6,6 +6,7 @@ import { ChannelList } from "@/components/settings/channel-list";
 import { EventRouteTable } from "@/components/settings/event-route-table";
 import { SetupDefaultTag } from "@/components/settings/setup-default-tag";
 import { SilentEventsChecklist } from "@/components/settings/silent-events-checklist";
+import { DISCORD_LINK_STEP_ON } from "@/app/(app)/onboarding/discord-link/logic";
 import { silentEventKeys } from "@/app/(app)/settings/discord/logic";
 import { DISCORD_ROUTABLE_EVENT_KEYS } from "@/lib/discord/format";
 import { requirePermission } from "@/lib/auth/permissions";
@@ -109,9 +110,10 @@ export default async function DiscordSettingsPage() {
         <CardHeader>
           <CardTitle>Discord IDs</CardTitle>
           <CardDescription>
-            People can link their own Discord user ID when they sign in, so @mentions can
-            reach them. Managers can change anyone&apos;s ID on that person&apos;s People
-            profile.
+            {DISCORD_LINK_STEP_ON
+              ? "People can link their own Discord user ID when they sign in, so @mentions can reach them. "
+              : "The sign-in step that asks people for their Discord user ID is turned off for now. "}
+            Managers can change anyone&apos;s ID on that person&apos;s People profile.
           </CardDescription>
         </CardHeader>
         <CardContent>
