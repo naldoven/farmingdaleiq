@@ -1,46 +1,52 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useTransition } from "react";
 
 import { ProgressBar } from "@/components/mobile";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { sendScheduleEmails } from "@/app/(app)/people/schedule-emails/actions";
+import { saveScheduleContacts, sendScheduleEmails } from "@/app/(app)/people/schedule-emails/actions";
 import {
+  applyNote,
   batchKey,
+  buildSchedule,
   chunkMessages,
-  parseScheduleFile,
+  messageId,
   parseTestAddresses,
   remainingMessages,
   testMessages,
+  type ScheduleContact,
   type ScheduleSendResult,
 } from "@/app/(app)/people/schedule-emails/logic";
-import {
-  SCHEDULE_CHUNK_SIZE,
-  type ScheduleMessage,
-} from "@/app/(app)/people/schedule-emails/validation";
+import { SCHEDULE_CHUNK_SIZE, SCHEDULE_NOTE_MAX } from "@/app/(app)/people/schedule-emails/validation";
 
 /**
- * Load the week's file, send a test, then send everyone their schedule.
+ * Paste the week from the schedule board, send a test, then send everyone
+ * their schedule. The board carries no addresses (it is shared by link); the
+ * saved email list passed in as `contacts` supplies them, matched by name.
  *
- * The once-only guard lives here because there is no table behind this
- * feature: every address the server confirms as sent is written to this
- * device's storage under the file's key, and is never offered again for the
- * same file. Closing the tab mid-send and loading the file again picks up
+ * The once-only guard lives here because sends have no table behind them:
+ * every email the server confirms is remembered on this device by messageId
+ * (who it went to and what it said), and that exact email is never offered
+ * again. Closing the tab mid-send and pasting the schedule again picks up
  * where it stopped. A different phone has no such memory, so the screen says
  * to finish on the device that started.
  *
- * Storage is only read inside event handlers (loading a file), never during
- * render, so the first client render always matches the server.
+ * Storage is only read inside event handlers, never during render, so the
+ * first client render always matches the server.
  */
 
-const STORAGE_PREFIX = "fiq.schedule-emails.";
+const STORAGE_KEY = "fiq.schedule-emails.sent";
+/** Enough for several weeks of a 150-person store; older ids fall off the front. */
+const STORAGE_CAP = 2000;
+/** How long the confirm button stays disabled after it appears (see armSend). */
+const CONFIRM_DELAY_MS = 700;
 
-function readSent(key: string): Set<string> {
+function readSent(): Set<string> {
   try {
-    const raw = window.localStorage.getItem(STORAGE_PREFIX + key);
+    const raw = window.localStorage.getItem(STORAGE_KEY);
     const list: unknown = raw ? JSON.parse(raw) : [];
     return new Set(Array.isArray(list) ? list.filter((e): e is string => typeof e === "string") : []);
   } catch {
@@ -48,54 +54,81 @@ function readSent(key: string): Set<string> {
   }
 }
 
-function writeSent(key: string, sent: ReadonlySet<string>) {
+function writeSent(sent: ReadonlySet<string>) {
   try {
-    window.localStorage.setItem(STORAGE_PREFIX + key, JSON.stringify([...sent]));
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify([...sent].slice(-STORAGE_CAP)));
   } catch {
     // Private mode or full storage: sending still works, only the memory of
     // who was sent is lost if the tab closes.
   }
 }
 
-interface Loaded {
-  key: string;
-  messages: ScheduleMessage[];
-  duplicates: string[];
+interface WakeLockLike {
+  release: () => Promise<void>;
 }
 
-export function ScheduleEmailSender({ defaultTestEmail }: { defaultTestEmail: string }) {
-  const [loaded, setLoaded] = useState<Loaded | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [pasted, setPasted] = useState("");
+/** Keeps the screen on while sending: a locked phone pauses the page and the send stops part way. */
+async function holdScreenAwake(): Promise<WakeLockLike | null> {
+  try {
+    const wakeLock = (navigator as Navigator & { wakeLock?: { request: (type: "screen") => Promise<WakeLockLike> } })
+      .wakeLock;
+    return wakeLock ? await wakeLock.request("screen") : null;
+  } catch {
+    return null;
+  }
+}
+
+export function ScheduleEmailSender({
+  contacts,
+  defaultTestEmail,
+}: {
+  contacts: ScheduleContact[];
+  defaultTestEmail: string;
+}) {
+  const [draft, setDraft] = useState("");
+  const [source, setSource] = useState<string | null>(null);
+  const [note, setNote] = useState("");
   const [sent, setSent] = useState<Set<string>>(new Set());
   const [problems, setProblems] = useState<ScheduleSendResult[]>([]);
   const [busy, setBusy] = useState<"test" | "send" | null>(null);
   const [armed, setArmed] = useState(false);
+  const [confirmReady, setConfirmReady] = useState(false);
   const [done, setDone] = useState(0);
   const [goal, setGoal] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [testTo, setTestTo] = useState(defaultTestEmail);
+  const [listText, setListText] = useState("");
+  const [listMessage, setListMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const [savingList, startSavingList] = useTransition();
+
+  // Derived, not stored: saving a corrected email list re-matches the pasted
+  // schedule on the next render with nothing to keep in step.
+  const built = source === null ? null : buildSchedule(source, contacts);
+  const messages = built?.ok ? built.messages : [];
+  const left = remainingMessages(messages, sent);
+  const sample = messages[0] ? applyNote(messages[0], note) : null;
+  const nameByEmail = new Map(messages.map((m) => [m.email, m.name]));
 
   function load(text: string) {
     setArmed(false);
     setNotice(null);
     setError(null);
     setProblems([]);
-    const parsed = parseScheduleFile(text);
-    if (!parsed.ok) {
-      setLoaded(null);
-      setLoadError(parsed.error);
-      return;
-    }
-    const key = batchKey(parsed.messages);
-    setLoadError(null);
-    setLoaded({ key, messages: parsed.messages, duplicates: parsed.duplicates });
-    setSent(readSent(key));
+    setSent(readSent());
+    setSource(text);
+  }
+
+  function armSend() {
+    // The confirm button appears where this one was. Without a pause, a double
+    // tap would arm and confirm in one motion.
+    setArmed(true);
+    setConfirmReady(false);
+    window.setTimeout(() => setConfirmReady(true), CONFIRM_DELAY_MS);
   }
 
   async function sendTest() {
-    if (!loaded) return;
+    if (!sample) return;
     const { addresses, error: addressError } = parseTestAddresses(testTo);
     if (addressError) {
       setError(addressError);
@@ -104,28 +137,33 @@ export function ScheduleEmailSender({ defaultTestEmail }: { defaultTestEmail: st
     setBusy("test");
     setError(null);
     setNotice(null);
-    // A fresh key each press so a second test is never swallowed as a repeat.
-    const response = await sendScheduleEmails({
-      batchKey: `t${Date.now().toString(36)}`,
-      messages: testMessages(loaded.messages[0], addresses),
-    });
-    setBusy(null);
-    if (!response.ok) {
-      setError(response.error);
-      return;
-    }
-    const failed = response.data.results.filter((r) => r.outcome !== "sent");
-    if (failed.length > 0) {
-      setError(`Test did not go to: ${failed.map((r) => r.email).join(", ")}. ${failed[0].error ?? "Try again."}`);
-    } else {
-      setNotice(`Test sent to ${addresses.join(", ")}. Check the inbox before sending to everyone.`);
+    try {
+      // A fresh key each press so a second test is never swallowed as a repeat.
+      const response = await sendScheduleEmails({
+        batchKey: `t${Date.now().toString(36)}`,
+        messages: testMessages(sample, addresses),
+      });
+      if (!response.ok) {
+        setError(response.error);
+        return;
+      }
+      const failed = response.data.results.filter((r) => r.outcome !== "sent");
+      if (failed.length > 0) {
+        setError(`Test did not go to: ${failed.map((r) => r.email).join(", ")}. ${failed[0].error ?? "Try again."}`);
+      } else {
+        setNotice(`Test sent to ${addresses.join(", ")}. Check the inbox before sending to everyone.`);
+      }
+    } catch {
+      setError("Could not reach the server. Check your signal and try again.");
+    } finally {
+      setBusy(null);
     }
   }
 
   async function sendAll() {
-    if (!loaded) return;
-    const todo = remainingMessages(loaded.messages, sent);
-    if (todo.length === 0) return;
+    if (left.length === 0) return;
+    const todo = left;
+    const key = batchKey(messages);
     setBusy("send");
     setArmed(false);
     setError(null);
@@ -134,106 +172,190 @@ export function ScheduleEmailSender({ defaultTestEmail }: { defaultTestEmail: st
     setDone(0);
     setGoal(todo.length);
 
+    const lock = await holdScreenAwake();
     const nowSent = new Set(sent);
     const nowProblems: ScheduleSendResult[] = [];
     let attempted = 0;
-    for (const chunk of chunkMessages(todo, SCHEDULE_CHUNK_SIZE)) {
-      let response: Awaited<ReturnType<typeof sendScheduleEmails>>;
-      try {
-        response = await sendScheduleEmails({ batchKey: loaded.key, messages: chunk });
-      } catch {
-        // The call itself died (signal dropped, session ended). Whether this
-        // chunk went is not known, so stop and let the manager decide.
-        chunk.forEach((m) => nowProblems.push({ email: m.email, outcome: "unknown" }));
-        setError("Lost the connection part way. Check your signal, then send to the people left.");
-        break;
+    try {
+      for (const chunk of chunkMessages(todo, SCHEDULE_CHUNK_SIZE)) {
+        let response: Awaited<ReturnType<typeof sendScheduleEmails>>;
+        try {
+          response = await sendScheduleEmails({
+            batchKey: key,
+            messages: chunk.map((message) => applyNote(message, note)),
+          });
+        } catch {
+          // The call itself died (signal dropped, phone locked, session ended).
+          // Whether this chunk went is not known, so stop and let the manager decide.
+          chunk.forEach((m) => nowProblems.push({ email: m.email, outcome: "unknown" }));
+          setProblems([...nowProblems]);
+          setError("Lost the connection part way. Check your signal, then send to the people left.");
+          break;
+        }
+        if (!response.ok) {
+          setError(response.error);
+          break;
+        }
+        const idByEmail = new Map(chunk.map((m) => [m.email, messageId(m)]));
+        for (const result of response.data.results) {
+          const id = idByEmail.get(result.email);
+          if (result.outcome === "sent" && id) nowSent.add(id);
+          else nowProblems.push(result);
+        }
+        attempted += chunk.length;
+        writeSent(nowSent);
+        setSent(new Set(nowSent));
+        setProblems([...nowProblems]);
+        setDone(attempted);
       }
-      if (!response.ok) {
-        setError(response.error);
-        break;
-      }
-      for (const result of response.data.results) {
-        if (result.outcome === "sent") nowSent.add(result.email);
-        else nowProblems.push(result);
-      }
-      attempted += chunk.length;
-      writeSent(loaded.key, nowSent);
-      setSent(new Set(nowSent));
-      setProblems([...nowProblems]);
-      setDone(attempted);
+    } finally {
+      void lock?.release().catch(() => undefined);
+      setBusy(null);
     }
-    setBusy(null);
   }
-
-  const total = loaded?.messages.length ?? 0;
-  const left = loaded ? remainingMessages(loaded.messages, sent).length : 0;
-  const nameByEmail = new Map(loaded?.messages.map((m) => [m.email, m.name]) ?? []);
-  const sample = loaded?.messages[0];
 
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-2">
-        <Label htmlFor="schedule-file">1. Load this week&apos;s schedule file</Label>
-        <input
-          id="schedule-file"
-          type="file"
-          accept="application/json,.json,text/plain"
-          disabled={busy !== null}
-          className="text-[15px] text-ink file:mr-3 file:h-11 file:rounded-md file:border file:border-line file:bg-card file:px-4 file:text-[15px] file:font-semibold file:text-ink"
-          onChange={async (e) => {
-            const file = e.target.files?.[0];
-            if (file) load(await file.text());
-          }}
-        />
-        <details>
+        <p className="text-[15px] font-semibold text-ink">
+          {contacts.length === 0
+            ? "No email list saved yet"
+            : `${contacts.length} ${contacts.length === 1 ? "person" : "people"} on the email list`}
+        </p>
+        <details open={contacts.length === 0}>
           <summary className="cursor-pointer py-2 text-[13px] font-semibold text-accent">
-            Or paste the file&apos;s text
+            Replace the email list
           </summary>
-          <div className="flex flex-col gap-2 pt-1">
+          <form
+            className="flex flex-col gap-2 pt-1"
+            onSubmit={(e) => {
+              e.preventDefault();
+              setListMessage(null);
+              startSavingList(async () => {
+                const response = await saveScheduleContacts({ text: listText });
+                if (!response.ok) {
+                  setListMessage({ ok: false, text: response.error });
+                  return;
+                }
+                setListText("");
+                setListMessage({
+                  ok: true,
+                  text: `Saved ${response.data.saved}${response.data.removed ? `, removed ${response.data.removed} no longer listed` : ""}.`,
+                });
+              });
+            }}
+          >
+            <Label htmlFor="schedule-contacts">
+              Paste everyone, one per line: name as the scheduling app shows it, then their email.
+              This replaces the whole list.
+            </Label>
             <Textarea
-              aria-label="Schedule file text"
-              value={pasted}
-              onChange={(e) => setPasted(e.target.value)}
-              rows={4}
+              id="schedule-contacts"
+              value={listText}
+              onChange={(e) => setListText(e.target.value)}
+              rows={5}
               autoCapitalize="none"
               spellCheck={false}
+              className="text-[16px]"
             />
             <div>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={busy !== null || pasted.trim() === ""}
-                onClick={() => load(pasted)}
-              >
-                Use this text
+              <Button type="submit" variant="outline" className="h-11" disabled={savingList || listText.trim() === ""}>
+                {savingList ? "Saving..." : "Save email list"}
               </Button>
             </div>
-          </div>
+            {listMessage && (
+              <p className={listMessage.ok ? "text-[14px] text-success" : "text-[14px] text-danger"}>
+                {listMessage.text}
+              </p>
+            )}
+          </form>
         </details>
-        {loadError && <p className="text-[14px] text-danger">{loadError}</p>}
       </div>
 
-      {loaded && sample && (
+      <div className="flex flex-col gap-2 border-t border-line pt-3">
+        <Label htmlFor="schedule-paste">
+          1. On the schedule board tap &quot;Copy per-person emails&quot;, then paste here
+        </Label>
+        <Textarea
+          id="schedule-paste"
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          rows={4}
+          autoCapitalize="none"
+          spellCheck={false}
+          className="text-[16px]"
+        />
+        <div>
+          <Button
+            type="button"
+            className="h-11"
+            disabled={busy !== null || draft.trim() === ""}
+            onClick={() => load(draft)}
+          >
+            Load schedule
+          </Button>
+        </div>
+        <details>
+          <summary className="cursor-pointer py-2 text-[13px] font-semibold text-accent">
+            Or load a schedule file
+          </summary>
+          <input
+            aria-label="Schedule file"
+            type="file"
+            accept="application/json,.json,text/plain"
+            disabled={busy !== null}
+            className="pt-1 text-[15px] text-ink file:mr-3 file:h-11 file:rounded-md file:border file:border-line file:bg-card file:px-4 file:text-[15px] file:font-semibold file:text-ink"
+            onChange={async (e) => {
+              const file = e.target.files?.[0];
+              if (file) load(await file.text());
+            }}
+          />
+        </details>
+        {built && !built.ok && <p className="text-[14px] text-danger">{built.error}</p>}
+      </div>
+
+      {built?.ok && sample && (
         <>
           <div className="flex flex-col gap-2 border-t border-line pt-3">
             <p className="text-[15px] font-semibold text-ink">
-              {total} {total === 1 ? "email" : "emails"} in this file
-              {sent.size > 0 && `, ${total - left} already sent from this phone`}
+              {messages.length} {messages.length === 1 ? "email" : "emails"} ready
+              {left.length < messages.length &&
+                `, ${messages.length - left.length} already sent from this phone`}
             </p>
-            {loaded.duplicates.length > 0 && (
-              <p className="rounded-xl bg-warning-soft px-3 py-2 text-[13px] text-ink">
-                Left out because they share an address with someone above them:{" "}
-                {loaded.duplicates.join(", ")}.
+            {built.unmatched.length > 0 && (
+              <p className="rounded-xl bg-danger-soft px-3 py-2 text-[13px] text-ink">
+                No email on the list for {built.unmatched.length}, so they will get nothing:{" "}
+                {built.unmatched.join("; ")}. Add them to the email list above, spelled the same way.
               </p>
             )}
-            <p className="text-[13px] text-muted-ink">First one, to {sample.name}:</p>
+            {built.duplicates.length > 0 && (
+              <p className="rounded-xl bg-warning-soft px-3 py-2 text-[13px] text-ink">
+                Left out because they share an address with someone above them:{" "}
+                {built.duplicates.join(", ")}.
+              </p>
+            )}
+          </div>
+
+          <div className="flex flex-col gap-2 border-t border-line pt-3">
+            <Label htmlFor="schedule-note">2. Add a note to every email (optional)</Label>
+            <Textarea
+              id="schedule-note"
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              rows={3}
+              maxLength={SCHEDULE_NOTE_MAX}
+              disabled={busy !== null}
+              placeholder="Example: The scheduling app is down, so this week's schedule is coming by email."
+              className="text-[16px]"
+            />
+            <p className="text-[13px] text-muted-ink">What {sample.name} will get:</p>
             <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-xl bg-canvas px-3 py-2 font-sans text-[13px] text-ink">
               {`${sample.subject}\n\n${sample.body}`}
             </pre>
           </div>
 
           <div className="flex flex-col gap-2 border-t border-line pt-3">
-            <Label htmlFor="schedule-test-to">2. Send a test first (up to 5 addresses)</Label>
+            <Label htmlFor="schedule-test-to">3. Send a test first (up to 5 addresses)</Label>
             <Input
               id="schedule-test-to"
               type="text"
@@ -252,15 +374,15 @@ export function ScheduleEmailSender({ defaultTestEmail }: { defaultTestEmail: st
           </div>
 
           <div className="flex flex-col gap-2 border-t border-line pt-3">
-            <p className="text-[14px] font-semibold text-ink">3. Send to everyone</p>
-            {left === 0 ? (
+            <p className="text-[14px] font-semibold text-ink">4. Send to everyone</p>
+            {left.length === 0 ? (
               <p className="rounded-xl bg-success-soft px-3 py-2 text-[14px] font-semibold text-ink">
-                All {total} sent.
+                All {messages.length} sent.
               </p>
             ) : armed ? (
               <div className="flex flex-wrap gap-2">
-                <Button type="button" className="h-11" disabled={busy !== null} onClick={sendAll}>
-                  Yes, send {left} now
+                <Button type="button" className="h-11" disabled={busy !== null || !confirmReady} onClick={sendAll}>
+                  Yes, send {left.length} now
                 </Button>
                 <Button type="button" variant="outline" className="h-11" onClick={() => setArmed(false)}>
                   Cancel
@@ -268,8 +390,10 @@ export function ScheduleEmailSender({ defaultTestEmail }: { defaultTestEmail: st
               </div>
             ) : (
               <div>
-                <Button type="button" className="h-11" disabled={busy !== null} onClick={() => setArmed(true)}>
-                  {busy === "send" ? "Sending..." : `Send to ${left} ${left === 1 ? "person" : "people"}`}
+                <Button type="button" className="h-11" disabled={busy !== null} onClick={armSend}>
+                  {busy === "send"
+                    ? "Sending..."
+                    : `Send to ${left.length} ${left.length === 1 ? "person" : "people"}`}
                 </Button>
               </div>
             )}
@@ -277,8 +401,8 @@ export function ScheduleEmailSender({ defaultTestEmail }: { defaultTestEmail: st
               <ProgressBar value={(done / goal) * 100} label={`${done} of ${goal}. Keep this screen open.`} />
             )}
             <p className="text-[13px] text-muted-ink">
-              Finish on this phone. It remembers who was sent, so loading the same file again only
-              offers the people left.
+              Takes a few minutes. Keep this screen open and finish on this phone: it remembers who
+              was sent, so loading the same schedule again only offers the people left.
             </p>
           </div>
         </>

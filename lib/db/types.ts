@@ -3443,6 +3443,24 @@ export type Database = {
         }
         Relationships: []
       }
+      schedule_contacts: {
+        Row: {
+          email: string
+          name: string
+          updated_at: string
+        }
+        Insert: {
+          email: string
+          name: string
+          updated_at?: string
+        }
+        Update: {
+          email?: string
+          name?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
       setup_assignments: {
         Row: {
           arrival_time: string | null

@@ -1,44 +1,116 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+
 import { describe, expect, it } from "vitest";
 
 import {
+  applyNote,
   batchKey,
   bodyToHtml,
+  buildSchedule,
   chunkMessages,
-  parseScheduleFile,
+  contactKey,
+  messageId,
+  parseContactList,
   parseTestAddresses,
   remainingMessages,
   testMessages,
 } from "./logic";
-import { sendScheduleChunkSchema } from "./validation";
+import { SCHEDULE_NOTE_MAX, scheduleMessageSchema, sendScheduleChunkSchema } from "./validation";
 
-const one = { name: "Person One", email: "one@example.test", subject: "Your schedule", body: "Mon: 9-5" };
-const two = { name: "Person Two", email: "two@example.test", subject: "Your schedule", body: "Tue: 9-5" };
+const one = { name: "Person One", email: "one@example.test", subject: "Your schedule", body: "Hi One,\n\nMon: 9-5" };
+const two = { name: "Person Two", email: "two@example.test", subject: "Your schedule", body: "Hi Two,\n\nTue: 9-5" };
 
-describe("parseScheduleFile", () => {
-  it("reads both the wrapped and the bare list shape", () => {
-    expect(parseScheduleFile(JSON.stringify({ messages: [one, two] }))).toMatchObject({ ok: true, messages: [one, two] });
-    expect(parseScheduleFile(JSON.stringify([one]))).toMatchObject({ ok: true, messages: [one] });
+const contacts = [
+  { name: "One, Person A", email: "one@example.test" },
+  { name: "Two, Person (Deuce)", email: "Two@Example.test" },
+];
+const boardOne = { key: "One, Person A", name: "Person One", subject: one.subject, body: one.body, hours: 8, group: ["front"] };
+const boardTwo = { key: "two,  person (deuce)", name: "Person Two", subject: two.subject, body: two.body };
+
+describe("parseContactList", () => {
+  it("reads name then address per line, tab or spaces, and lower-cases the address", () => {
+    expect(parseContactList("One, Person A\tONE@example.test\t\n\nTwo, Person (Deuce)   two@example.test\n")).toEqual({
+      ok: true,
+      contacts: [
+        { name: "One, Person A", email: "one@example.test" },
+        { name: "Two, Person (Deuce)", email: "two@example.test" },
+      ],
+    });
   });
 
-  it("lower-cases addresses and drops a repeated address so nobody gets two schedules", () => {
-    const result = parseScheduleFile(
-      JSON.stringify([one, { ...two, name: "Same Inbox", email: "ONE@example.test" }, two]),
-    );
-    expect(result).toEqual({ ok: true, messages: [one, two], duplicates: ["Same Inbox"] });
+  it("keeps the last address when a name is listed twice", () => {
+    const result = parseContactList("One, Person A\told@example.test\none, person a\tnew@example.test");
+    expect(result).toMatchObject({ ok: true, contacts: [{ email: "new@example.test" }] });
   });
 
-  it("refuses junk, an empty list, and a bad address with a plain message", () => {
-    expect(parseScheduleFile("not json")).toMatchObject({ ok: false });
-    expect(parseScheduleFile("[]")).toMatchObject({ ok: false });
-    expect(parseScheduleFile(JSON.stringify([{ ...one, email: "nope" }]))).toEqual({
+  it("names the line that is wrong, and refuses an empty paste", () => {
+    expect(parseContactList("One, Person A\tone@example.test\nTwo, Person")).toEqual({
       ok: false,
-      error: "One of the email addresses is not valid.",
+      error: "Line 2 is not a name followed by an email address.",
+    });
+    expect(parseContactList("  \n ")).toMatchObject({ ok: false });
+  });
+});
+
+describe("buildSchedule", () => {
+  it("matches the board's people to saved addresses by name, ignoring case, spacing and extra fields", () => {
+    expect(buildSchedule(JSON.stringify([boardOne, boardTwo]), contacts)).toEqual({
+      ok: true,
+      messages: [one, two],
+      unmatched: [],
+      duplicates: [],
+    });
+  });
+
+  it("reports people with no address instead of dropping them silently", () => {
+    const result = buildSchedule(JSON.stringify([boardOne, { ...boardTwo, key: "Three, Person" }]), contacts);
+    expect(result).toMatchObject({ ok: true, messages: [one], unmatched: ["Three, Person"] });
+  });
+
+  it("drops a second person on the same address so one inbox never gets two schedules", () => {
+    const shared = [...contacts, { name: "Sibling, Person", email: "ONE@example.test" }];
+    const result = buildSchedule(
+      JSON.stringify([boardOne, { ...boardTwo, key: "Sibling, Person", name: "Person Sibling" }]),
+      shared,
+    );
+    expect(result).toMatchObject({ ok: true, messages: [one], duplicates: ["Person Sibling"] });
+  });
+
+  it("also takes a list that already carries addresses, wrapped or bare", () => {
+    expect(buildSchedule(JSON.stringify({ messages: [one, two] }), [])).toMatchObject({ ok: true, messages: [one, two] });
+  });
+
+  it("refuses junk, an empty list, and a schedule nobody matches, and says which person is malformed", () => {
+    expect(buildSchedule("not json", contacts)).toMatchObject({ ok: false });
+    expect(buildSchedule("[]", contacts)).toEqual({ ok: false, error: "That list is empty." });
+    expect(buildSchedule(JSON.stringify([boardOne]), [])).toMatchObject({ ok: false });
+    expect(buildSchedule(JSON.stringify([one, { ...two, email: "nope" }]), [])).toEqual({
+      ok: false,
+      error: "One of the email addresses is not valid. (person 2)",
     });
   });
 });
 
+describe("applyNote", () => {
+  it("puts the note in its own paragraph right after the greeting", () => {
+    expect(applyNote(one, "  Closed Friday.  ").body).toBe("Hi One,\n\nClosed Friday.\n\nMon: 9-5");
+  });
+
+  it("leaves the message alone with no note, and leads with the note when there is no greeting paragraph", () => {
+    expect(applyNote(one, "   ")).toBe(one);
+    expect(applyNote({ ...one, body: "Mon: 9-5" }, "Note").body).toBe("Note\n\nMon: 9-5");
+  });
+
+  it("can never push a board-sized body past what the send action accepts", () => {
+    const longest = { ...one, body: `Hi One,\n\n${"x".repeat(4000 - SCHEDULE_NOTE_MAX - 4 - 9)}` };
+    const withNote = applyNote(longest, "n".repeat(SCHEDULE_NOTE_MAX + 50));
+    expect(scheduleMessageSchema.safeParse(withNote).success).toBe(true);
+  });
+});
+
 describe("batchKey", () => {
-  it("is stable for the same file, different for a changed one, and fits the action's schema", () => {
+  it("is stable for the same schedule, different for a changed one, and fits the action's schema", () => {
     const key = batchKey([one, two]);
     expect(batchKey([one, two])).toBe(key);
     expect(batchKey([one, { ...two, body: "Tue: Off" }])).not.toBe(key);
@@ -52,8 +124,15 @@ describe("chunkMessages and remainingMessages", () => {
     expect(chunkMessages([], 5)).toEqual([]);
   });
 
-  it("leaves out everyone already sent", () => {
-    expect(remainingMessages([one, two], new Set([one.email]))).toEqual([two]);
+  it("leaves out everyone already sent that exact schedule", () => {
+    expect(remainingMessages([one, two], new Set([messageId(one)]))).toEqual([two]);
+  });
+
+  it("offers a person again when their schedule changed, and never confuses two people", () => {
+    const changed = { ...one, body: "Hi One,\n\nMon: Off" };
+    expect(remainingMessages([changed], new Set([messageId(one)]))).toEqual([changed]);
+    expect(messageId(one)).not.toBe(messageId(two));
+    expect(messageId(one)).toBe(messageId({ ...one }));
   });
 });
 
@@ -90,7 +169,7 @@ describe("bodyToHtml", () => {
 });
 
 describe("sendScheduleChunkSchema", () => {
-  it("caps a call at five messages and refuses a multi-line subject", () => {
+  it("caps a call at five messages and refuses a multi-line subject or an odd key", () => {
     const six = Array.from({ length: 6 }, (_, i) => ({ ...one, email: `p${i}@example.test` }));
     expect(sendScheduleChunkSchema.safeParse({ batchKey: "b1n6", messages: six }).success).toBe(false);
     expect(
@@ -98,5 +177,27 @@ describe("sendScheduleChunkSchema", () => {
         .success,
     ).toBe(false);
     expect(sendScheduleChunkSchema.safeParse({ batchKey: "../x", messages: [one] }).success).toBe(false);
+  });
+});
+
+describe("schedule_contacts migration", () => {
+  // The table holds every team member's address, so the one thing that must
+  // never drift is that it is locked to people.manage for reads and writes.
+  const sql = readFileSync(
+    path.resolve(__dirname, "..", "..", "..", "..", "supabase", "migrations", "20261213000000_schedule_contacts.sql"),
+    "utf8",
+  ).replace(/--.*$/gm, "");
+
+  it("turns on row level security and gates every operation on people.manage", () => {
+    expect(sql).toMatch(/alter table public\.schedule_contacts enable row level security/);
+    const policies = sql.match(/create policy[\s\S]*?;/g) ?? [];
+    expect(policies).toHaveLength(1);
+    expect(policies[0]).toMatch(/for all to authenticated/);
+    expect(policies[0]).toMatch(/using \(public\.has_permission\('people\.manage'\)\)/);
+    expect(policies[0]).toMatch(/with check \(public\.has_permission\('people\.manage'\)\)/);
+  });
+
+  it("matches names the same way the screen does (contactKey is only case and spacing)", () => {
+    expect(contactKey("  Two,   Person (Deuce) ")).toBe("two, person (deuce)");
   });
 });

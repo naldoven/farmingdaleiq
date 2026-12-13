@@ -19,13 +19,28 @@ vi.mock("@/lib/guest-recovery/providers", () => ({
   sendGuestEmail: vi.fn(),
 }));
 
+vi.mock("@/lib/supabase/server", () => ({ createClient: vi.fn() }));
+vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
+
 import { PermissionError, requirePermission } from "@/lib/auth/permissions";
+import { createClient } from "@/lib/supabase/server";
 import { readConfig, sendGuestEmail } from "@/lib/guest-recovery/providers";
-import { sendScheduleEmails } from "./actions";
+import { saveScheduleContacts, sendScheduleEmails } from "./actions";
 
 const mockRequirePermission = vi.mocked(requirePermission);
 const mockReadConfig = vi.mocked(readConfig);
 const mockSend = vi.mocked(sendGuestEmail);
+const mockCreateClient = vi.mocked(createClient);
+
+/** A stand-in for the per-request client: records what was upserted and deleted. */
+function makeDb(existing: string[], fail: { upsert?: boolean } = {}) {
+  const upsert = vi.fn(async () => ({ error: fail.upsert ? { message: "boom" } : null }));
+  const deleteIn = vi.fn(async () => ({ error: null }));
+  const select = vi.fn(async () => ({ data: existing.map((name) => ({ name })), error: null }));
+  const from = vi.fn(() => ({ select, upsert, delete: () => ({ in: deleteIn }) }));
+  mockCreateClient.mockResolvedValue({ from } as unknown as Awaited<ReturnType<typeof createClient>>);
+  return { from, upsert, deleteIn };
+}
 
 const message = (n: number) => ({
   name: `Person ${n}`,
@@ -114,5 +129,54 @@ describe("sendScheduleEmails", () => {
         idempotencyKey: "schedule-b1n1-person1@example.test",
       }),
     );
+  });
+});
+
+describe("saveScheduleContacts", () => {
+  it("fails closed without touching the database when permission is missing", async () => {
+    mockRequirePermission.mockRejectedValue(new PermissionError("people.manage"));
+
+    const result = await saveScheduleContacts({ text: "One, Person\tone@example.test" });
+
+    expect(result).toEqual({ ok: false, error: "You don't have permission to do this." });
+    expect(mockCreateClient).not.toHaveBeenCalled();
+  });
+
+  it("writes nothing when a line is not a name and an address", async () => {
+    const db = makeDb([]);
+
+    const result = await saveScheduleContacts({ text: "One, Person\tone@example.test\nTwo, Person" });
+
+    expect(result).toEqual({ ok: false, error: "Line 2 is not a name followed by an email address." });
+    expect(db.upsert).not.toHaveBeenCalled();
+  });
+
+  it("saves the pasted list, reuses a saved spelling, and removes people no longer on it", async () => {
+    const db = makeDb(["One, Person", "Gone, Person"]);
+
+    const result = await saveScheduleContacts({
+      text: "one,  person\tNEW@example.test\nTwo, Person\ttwo@example.test",
+    });
+
+    expect(mockRequirePermission).toHaveBeenCalledWith("people.manage");
+    expect(db.from).toHaveBeenCalledWith("schedule_contacts");
+    expect(db.upsert).toHaveBeenCalledWith(
+      [
+        expect.objectContaining({ name: "One, Person", email: "new@example.test" }),
+        expect.objectContaining({ name: "Two, Person", email: "two@example.test" }),
+      ],
+      { onConflict: "name" },
+    );
+    expect(db.deleteIn).toHaveBeenCalledWith("name", ["Gone, Person"]);
+    expect(result).toEqual({ ok: true, data: { saved: 2, removed: 1 } });
+  });
+
+  it("removes nobody when the save itself fails", async () => {
+    const db = makeDb(["Gone, Person"], { upsert: true });
+
+    const result = await saveScheduleContacts({ text: "One, Person\tone@example.test" });
+
+    expect(result.ok).toBe(false);
+    expect(db.deleteIn).not.toHaveBeenCalled();
   });
 });
