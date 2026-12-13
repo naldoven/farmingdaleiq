@@ -1,0 +1,114 @@
+import "@testing-library/jest-dom/vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+/**
+ * The send loop is the once-only guard for this feature (see the component's
+ * header), so it gets a real interaction test: paste, confirm, send, and prove
+ * that a second load of the same schedule offers nobody a second copy.
+ */
+
+vi.mock("@/app/(app)/people/schedule-emails/actions", () => ({
+  sendScheduleEmails: vi.fn(),
+  saveScheduleContacts: vi.fn(),
+}));
+
+import { sendScheduleEmails } from "@/app/(app)/people/schedule-emails/actions";
+import { ScheduleEmailSender } from "./schedule-email-sender";
+
+const mockSend = vi.mocked(sendScheduleEmails);
+
+const contacts = [
+  { name: "One, Person", email: "one@example.test" },
+  { name: "Two, Person", email: "two@example.test" },
+];
+const board = JSON.stringify([
+  { key: "One, Person", name: "Person One", subject: "Your schedule", body: "Hi Person,\n\nMon: 9-5" },
+  { key: "Two, Person", name: "Person Two", subject: "Your schedule", body: "Hi Person,\n\nTue: 9-5" },
+  { key: "Three, Person", name: "Person Three", subject: "Your schedule", body: "Hi Person,\n\nWed: 9-5" },
+]);
+
+function loadBoard() {
+  fireEvent.change(screen.getByLabelText(/paste here/i), { target: { value: board } });
+  fireEvent.click(screen.getByRole("button", { name: "Load schedule" }));
+}
+
+async function confirmSend(count: number) {
+  fireEvent.click(screen.getByRole("button", { name: `Send to ${count} people` }));
+  const yes = screen.getByRole("button", { name: `Yes, send ${count} now` });
+  // Disabled at first so a double tap cannot arm and confirm in one motion.
+  expect(yes).toBeDisabled();
+  await waitFor(() => expect(yes).toBeEnabled(), { timeout: 2000 });
+  fireEvent.click(yes);
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  window.localStorage.clear();
+  mockSend.mockImplementation(async (input) => ({
+    ok: true,
+    data: { results: input.messages.map((m) => ({ email: m.email, outcome: "sent" as const })) },
+  }));
+});
+
+afterEach(() => cleanup());
+
+describe("ScheduleEmailSender", () => {
+  it("matches the pasted schedule to the email list and calls out who has no address", () => {
+    render(<ScheduleEmailSender contacts={contacts} defaultTestEmail="lead@example.test" />);
+    loadBoard();
+
+    expect(screen.getByText("2 emails ready")).toBeInTheDocument();
+    expect(screen.getByText(/No email on the list for 1/)).toHaveTextContent("Three, Person");
+  });
+
+  it("adds the note to what is sent, and never offers the same schedule to the same person twice", async () => {
+    const { unmount } = render(<ScheduleEmailSender contacts={contacts} defaultTestEmail="lead@example.test" />);
+    loadBoard();
+    fireEvent.change(screen.getByLabelText(/add a note/i), { target: { value: "Closed Friday." } });
+    await confirmSend(2);
+
+    await screen.findByText("All 2 sent.");
+    expect(mockSend).toHaveBeenCalledTimes(1);
+    expect(mockSend.mock.calls[0][0].messages.map((m) => m.body)).toEqual([
+      "Hi Person,\n\nClosed Friday.\n\nMon: 9-5",
+      "Hi Person,\n\nClosed Friday.\n\nTue: 9-5",
+    ]);
+
+    // A fresh visit (tab closed and reopened) with the same schedule.
+    unmount();
+    render(<ScheduleEmailSender contacts={contacts} defaultTestEmail="lead@example.test" />);
+    loadBoard();
+    expect(screen.getByText("All 2 sent.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Send to/ })).not.toBeInTheDocument();
+  });
+
+  it("keeps a person on the list when their send did not confirm", async () => {
+    mockSend.mockResolvedValueOnce({
+      ok: true,
+      data: {
+        results: [
+          { email: "one@example.test", outcome: "sent" },
+          { email: "two@example.test", outcome: "unknown" },
+        ],
+      },
+    });
+    render(<ScheduleEmailSender contacts={contacts} defaultTestEmail="lead@example.test" />);
+    loadBoard();
+    await confirmSend(2);
+
+    await screen.findByText("Did not confirm (1)");
+    expect(screen.getByRole("button", { name: "Send to 1 person" })).toBeInTheDocument();
+  });
+
+  it("stops and marks the chunk unknown when the call itself dies", async () => {
+    mockSend.mockRejectedValueOnce(new Error("network"));
+    render(<ScheduleEmailSender contacts={contacts} defaultTestEmail="lead@example.test" />);
+    loadBoard();
+    await confirmSend(2);
+
+    await screen.findByText(/Lost the connection part way/);
+    expect(screen.getByText("Did not confirm (2)")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Send to 2 people" })).toBeInTheDocument();
+  });
+});
