@@ -1,6 +1,7 @@
 import Link from "next/link";
 
 import { SectionCard } from "@/components/mobile";
+import { DISCORD_LINK_STEP_ON } from "@/app/(app)/onboarding/discord-link/logic";
 import { DismissGuideButton } from "./dismiss-button";
 
 /**
@@ -16,15 +17,19 @@ interface GuideStep {
   link?: { href: string; label: string };
 }
 
+const DISCORD_STEP: GuideStep = {
+  title: "Link your Discord",
+  body: "Shout-outs, to-dos, and alerts reach you in Discord. The app asks for your Discord ID when you sign in, and asks again after 12 hours if you skip it.",
+};
+
+// The Discord step only shows while the sign-in Discord screen is switched on,
+// so the guide never promises a screen people will not see.
 const STEPS: GuideStep[] = [
   {
     title: "Add the app to your home screen",
     body: "iPhone: Share, then Add to Home Screen. Android: browser menu, then Add to Home screen. Open it from there like any app.",
   },
-  {
-    title: "Link your Discord",
-    body: "Shout-outs, to-dos, and alerts reach you in Discord. The app asks for your Discord ID when you sign in, and asks again after 12 hours if you skip it.",
-  },
+  ...(DISCORD_LINK_STEP_ON ? [DISCORD_STEP] : []),
   {
     title: "Start on Home",
     body: "Today's checklists, your to-dos, and anything overdue are on the Home screen. Tap a card to open it.",

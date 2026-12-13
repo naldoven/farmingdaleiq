@@ -6,17 +6,19 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }),
 }));
 
+import { DISCORD_LINK_STEP_ON } from "@/app/(app)/onboarding/discord-link/logic";
 import GuidePage from "./page";
 
 afterEach(cleanup);
 
 describe("GuidePage", () => {
-  it("shows five numbered steps under the page title", () => {
+  it("shows the numbered steps under the page title", () => {
     render(<GuidePage />);
 
+    const count = DISCORD_LINK_STEP_ON ? 5 : 4;
     expect(screen.getByRole("heading", { level: 1, name: "Your first shift" })).toBeInTheDocument();
-    expect(screen.getAllByRole("listitem")).toHaveLength(5);
-    expect(screen.getAllByRole("heading", { level: 2 })).toHaveLength(5);
+    expect(screen.getAllByRole("listitem")).toHaveLength(count);
+    expect(screen.getAllByRole("heading", { level: 2 })).toHaveLength(count);
   });
 
   it("keeps the body text short enough to scan on a phone", () => {
@@ -30,12 +32,22 @@ describe("GuidePage", () => {
     expect(words.length).toBeLessThan(120);
   });
 
-  it("matches how the Discord step really behaves: asked at sign-in, asked again after 12 hours", () => {
+  it.runIf(DISCORD_LINK_STEP_ON)(
+    "matches how the Discord step really behaves: asked at sign-in, asked again after 12 hours",
+    () => {
+      render(<GuidePage />);
+
+      const step = screen.getByRole("heading", { level: 2, name: "Link your Discord" }).parentElement;
+      expect(step).toHaveTextContent("asks for your Discord ID when you sign in");
+      expect(step).toHaveTextContent("asks again after 12 hours if you skip it");
+    },
+  );
+
+  it.runIf(!DISCORD_LINK_STEP_ON)("does not promise a sign-in Discord step while it is switched off", () => {
     render(<GuidePage />);
 
-    const step = screen.getByRole("heading", { level: 2, name: "Link your Discord" }).parentElement;
-    expect(step).toHaveTextContent("asks for your Discord ID when you sign in");
-    expect(step).toHaveTextContent("asks again after 12 hours if you skip it");
+    expect(screen.queryByRole("heading", { level: 2, name: "Link your Discord" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/asks for your Discord ID/)).not.toBeInTheDocument();
   });
 
   it("names the permission behind Recognition and does not promise a Discord post that needs routing", () => {

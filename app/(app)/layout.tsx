@@ -5,6 +5,7 @@ import { AppShell } from "@/components/mobile/app-shell";
 import { DiscordLinkGate } from "@/components/onboarding/discord-link-gate";
 import {
   DISCORD_LINK_SKIP_COOKIE,
+  DISCORD_LINK_STEP_ON,
   needsDiscordLink,
 } from "@/app/(app)/onboarding/discord-link/logic";
 import { hasPermission } from "@/lib/auth/permissions";
@@ -79,20 +80,25 @@ export default async function AuthenticatedLayout({
   // product goes through Discord, so a person with no numeric Discord id gets
   // nothing. Until they save one (or skip for this window), the gate replaces
   // the page content on every route. Read through the per-request client:
-  // RLS returns only the caller's own profiles_private row.
-  const [{ data: privateRow }, cookieStore] = await Promise.all([
-    supabase
-      .from("profiles_private")
-      .select("discord_user_id")
-      .eq("profile_id", user.id)
-      .maybeSingle(),
-    cookies(),
-  ]);
-  const showDiscordGate = needsDiscordLink({
-    discordUserId: privateRow?.discord_user_id ?? null,
-    skipCookieValue: cookieStore.get(DISCORD_LINK_SKIP_COOKIE)?.value,
-    userId: user.id,
-  });
+  // RLS returns only the caller's own profiles_private row. The whole step is
+  // switched off by DISCORD_LINK_STEP_ON (not ready for Discord yet), and
+  // then nothing is read.
+  let showDiscordGate = false;
+  if (DISCORD_LINK_STEP_ON) {
+    const [{ data: privateRow }, cookieStore] = await Promise.all([
+      supabase
+        .from("profiles_private")
+        .select("discord_user_id")
+        .eq("profile_id", user.id)
+        .maybeSingle(),
+      cookies(),
+    ]);
+    showDiscordGate = needsDiscordLink({
+      discordUserId: privateRow?.discord_user_id ?? null,
+      skipCookieValue: cookieStore.get(DISCORD_LINK_SKIP_COOKIE)?.value,
+      userId: user.id,
+    });
+  }
 
   return (
     <AppShell
