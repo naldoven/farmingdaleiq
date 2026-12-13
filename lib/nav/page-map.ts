@@ -390,6 +390,13 @@ export const NAV_GROUPS: NavGroup[] = [
         description: "Who has signed in, linked Discord, and turned on push.",
         owner: "P0",
       },
+      {
+        href: "/people/schedule-emails",
+        permission: "people.manage",
+        label: "Schedule emails",
+        description: "Backup for when the scheduling app is down: email each person their week from the store's address.",
+        owner: "P0",
+      },
     ],
   },
   {

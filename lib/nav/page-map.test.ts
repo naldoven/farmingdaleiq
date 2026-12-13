@@ -504,3 +504,20 @@ describe("People > Rollout entry", () => {
     expect(activeNavGroupLabel("/people/rollout")).toBe("People");
   });
 });
+
+describe("People > Schedule emails entry", () => {
+  it("is gated by people.manage and hidden from base roles", () => {
+    const item = NAV_GROUPS.flatMap((g) => g.items).find((i) => i.href === "/people/schedule-emails");
+    expect(item).toMatchObject({ label: "Schedule emails", permission: "people.manage" });
+    expect(allItems(visibleNavGroups(new Set(["people.view"])))).not.toContain("/people/schedule-emails");
+    expect(allItems(visibleNavGroups(new Set(["people.manage"])))).toContain("/people/schedule-emails");
+  });
+
+  it("resolves its header and active state without lighting up the roster", () => {
+    expect(resolveHeader("/people/schedule-emails")).toMatchObject({
+      title: "Schedule emails",
+      backHref: "/people",
+    });
+    expect(activeNavHref("/people/schedule-emails")).toBe("/people/schedule-emails");
+  });
+});
