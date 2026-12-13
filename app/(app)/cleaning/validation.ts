@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import {
   CAPTURE_SOURCES,
+  CONSTANT_HALVES,
   FIND_NOTE_MAX,
   HALVES,
   INTERVAL_WEEKS,
@@ -184,6 +185,18 @@ export const slotCapsSchema = z.object({
 export const zoneActiveSchema = z.object({ id: z.string().uuid(), active: z.boolean() });
 
 export const coordinatorSchema = z.object({ userId: z.string().uuid(), side: sideSchema });
+
+/**
+ * One slot of a side's shift-owner grid. Monday to Saturday only (the store is
+ * closed Sunday, and the table check refuses 7); `userId` null clears the slot.
+ * There is deliberately no field for who set it: the database fills that in.
+ */
+export const shiftOwnerSchema = z.object({
+  side: sideSchema,
+  weekday: z.number().int().min(1, "Pick Monday to Saturday").max(6, "Pick Monday to Saturday"),
+  half: z.enum(CONSTANT_HALVES, { message: "Pick AM or PM" }),
+  userId: z.string().uuid().nullable(),
+});
 
 // Found and fixed (docs/CLEANING-PLAN.md "Decisions": ATD log) -----------------------
 

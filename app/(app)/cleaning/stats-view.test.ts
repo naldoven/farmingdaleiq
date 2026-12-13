@@ -268,7 +268,7 @@ describe("leaderRows and unownedView", () => {
     expect(leaderRows(leaders)[0]).toMatchObject({ pctText: "-", tone: "neutral", owned: 1 });
   });
 
-  it("shows the No Setup posted bucket only when it holds cleans", () => {
+  it("shows the No owner set bucket only when it holds cleans", () => {
     const empty = leaderStats([stat({})], new Map([["2026-10-27|am", "u1"]]), new Map([["u1", "Amy"]]), TZ);
     expect(unownedView(empty.unowned)).toBeNull();
 

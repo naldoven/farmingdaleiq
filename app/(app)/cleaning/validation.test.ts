@@ -11,6 +11,7 @@ import {
   rejectCleanSchema,
   skipCleanSchema,
   coordinatorSchema,
+  shiftOwnerSchema,
   sideSchema,
   slotCapsSchema,
   walkthroughSaveSchema,
@@ -218,5 +219,35 @@ describe("found and fixed schemas", () => {
       details: { zoneId: id, name: "Behind fryer 2", kind: "variable", intervalWeeks: 4, half: "either", ifNeeded: false },
     });
     expect(parsed.success).toBe(true);
+  });
+});
+
+describe("shiftOwnerSchema", () => {
+  const userId = "11111111-1111-4111-8111-111111111111";
+
+  it("takes a side, Monday to Saturday, AM or PM, and a person or null to clear", () => {
+    expect(shiftOwnerSchema.parse({ side: "foh", weekday: 1, half: "am", userId })).toEqual({
+      side: "foh",
+      weekday: 1,
+      half: "am",
+      userId,
+    });
+    expect(shiftOwnerSchema.safeParse({ side: "boh", weekday: 6, half: "pm", userId: null }).success).toBe(true);
+  });
+
+  it("refuses Sunday, day 0, a fraction, 'either', a bad side and a malformed id", () => {
+    const ok = { side: "boh", weekday: 2, half: "am", userId };
+    expect(shiftOwnerSchema.safeParse({ ...ok, weekday: 7 }).success).toBe(false);
+    expect(shiftOwnerSchema.safeParse({ ...ok, weekday: 0 }).success).toBe(false);
+    expect(shiftOwnerSchema.safeParse({ ...ok, weekday: 1.5 }).success).toBe(false);
+    expect(shiftOwnerSchema.safeParse({ ...ok, half: "either" }).success).toBe(false);
+    expect(shiftOwnerSchema.safeParse({ ...ok, side: "kitchen" }).success).toBe(false);
+    expect(shiftOwnerSchema.safeParse({ ...ok, userId: "nope" }).success).toBe(false);
+    expect(shiftOwnerSchema.safeParse({ side: "boh", weekday: 2, half: "am" }).success).toBe(false);
+  });
+
+  it("drops a set_by sent by the browser instead of passing it on", () => {
+    const parsed = shiftOwnerSchema.parse({ side: "boh", weekday: 2, half: "am", userId, set_by: userId });
+    expect(parsed).not.toHaveProperty("set_by");
   });
 });

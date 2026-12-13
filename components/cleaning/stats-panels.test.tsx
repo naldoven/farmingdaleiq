@@ -94,22 +94,22 @@ describe("StatsLeaders", () => {
     expect(screen.queryByText(/rank|#1|best/i)).toBeNull();
   });
 
-  it("shows the No Setup posted bucket with its one-line reason only when there is one", () => {
+  it("shows the No owner set bucket with its one-line reason only when there is one", () => {
     const { rerender } = render(<StatsLeaders leaders={[leader()]} unowned={null} />);
-    expect(screen.queryByText("No Setup posted")).toBeNull();
+    expect(screen.queryByText("No owner set")).toBeNull();
 
     rerender(
       <StatsLeaders leaders={[leader()]} unowned={{ owed: 5, missed: 1, pctText: "80%", tone: "warning" }} />,
     );
-    expect(screen.getByText("No Setup posted")).toBeInTheDocument();
+    expect(screen.getByText("No owner set")).toBeInTheDocument();
     expect(screen.getByText(/cannot be credited to a leader/)).toBeInTheDocument();
     expect(screen.getByText("80%")).toBeInTheDocument();
   });
 
-  it("says so when no clean was credited to a leader but some had no Setup", () => {
+  it("says so when no clean was credited to a leader but some had no owner", () => {
     render(<StatsLeaders leaders={[]} unowned={{ owed: 2, missed: 0, pctText: "100%", tone: "success" }} />);
     expect(screen.getByText(/No cleans were credited to a leader/)).toBeInTheDocument();
-    expect(screen.getByText("No Setup posted")).toBeInTheDocument();
+    expect(screen.getByText("No owner set")).toBeInTheDocument();
   });
 });
 

@@ -1233,6 +1233,48 @@ export type Database = {
           },
         ]
       }
+      cleaning_shift_owners: {
+        Row: {
+          half: string
+          set_at: string
+          set_by: string | null
+          side: string
+          user_id: string
+          weekday: number
+        }
+        Insert: {
+          half: string
+          set_at?: string
+          set_by?: string | null
+          side: string
+          user_id: string
+          weekday: number
+        }
+        Update: {
+          half?: string
+          set_at?: string
+          set_by?: string | null
+          side?: string
+          user_id?: string
+          weekday?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "cleaning_shift_owners_set_by_fkey"
+            columns: ["set_by"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "cleaning_shift_owners_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       cleaning_slot_caps: {
         Row: {
           half: string

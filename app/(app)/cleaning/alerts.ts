@@ -35,7 +35,7 @@ export interface SummaryRow {
   status: AssignmentStatus;
   /** A done clean a planner sent back; its redo is a separate clean. */
   rejected: boolean;
-  /** A miss with no posted Setup leader to own it (close_cleaning_days). */
+  /** A miss with no owner: its grid slot was empty and no Setup leader was posted (close_cleaning_days). */
   ownerless: boolean;
   itemName: string;
   zoneName: string;
@@ -59,7 +59,7 @@ export interface DailySummary {
     skipped: number;
     redo: number;
     carriedOver: number;
-    /** Misses with no posted Setup leader (plan "Data model": called out in the summary). */
+    /** Misses with no owner set (plan "Miss owner": called out in the summary). */
     noOwner: number;
   };
 }
@@ -129,7 +129,7 @@ export function buildDailySummary(input: {
     parts.push(`${missedRows.length} missed, ${input.carriedOver} carried over.`);
     parts.push(`Missed: ${missedText}.`);
     // A count, never a name: the post goes to #cleaning.
-    if (noOwner > 0) parts.push(`${noOwner} of them had no Setup leader posted.`);
+    if (noOwner > 0) parts.push(`${noOwner} of them had no owner set.`);
   } else {
     parts.push("Nothing missed.");
   }
@@ -158,14 +158,14 @@ export function buildDailySummary(input: {
  * The coordinator's in-app misses summary (plan "Alerts": "end-of-day misses
  * summary to coordinators"). Only when something was missed: a "nothing
  * missed" notice every morning would train people to ignore the bell. Misses
- * nobody owned are called out, since that usually means the Setup was never
- * posted. The link opens that side's board for the week the misses happened
+ * nobody owned are called out, since that means a shift's owner was never set
+ * in Cleaning settings. The link opens that side's board for the week the misses happened
  * in, which on a Sunday is not the week the board would open on.
  */
 export function buildMissesNotice(summary: DailySummary): { title: string; body: string; link: string } | null {
   const { missed, carriedOver, noOwner } = summary.counts;
   if (missed === 0) return null;
-  const unowned = noOwner > 0 ? ` ${noOwner} had no Setup leader posted.` : "";
+  const unowned = noOwner > 0 ? ` ${noOwner} had no owner set.` : "";
   return {
     title: `${SIDE_LABEL[summary.side]}: ${plural(missed, "clean", "cleans")} missed on ${summary.dateLabel}`,
     body: `${summary.missedText}. ${carriedOver} carried over to the next open day.${unowned}`,

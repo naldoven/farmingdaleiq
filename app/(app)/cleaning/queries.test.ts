@@ -4,6 +4,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { AcceptedCleanRow } from "@/app/(app)/cleaning/items/view";
 import {
   canPlanCleaningSide,
+  groupShiftOwners,
   groupSlotCaps,
   loadItemImageSources,
   loadLatestAcceptedCleanPhotos,
@@ -238,5 +239,25 @@ describe("groupSlotCaps", () => {
   it("gives a side with no rows an empty grid rather than the other side's", () => {
     const caps = groupSlotCaps([{ side: "boh", weekday: 1, half: "am", max_variables: 3 }]);
     expect(caps.foh.size).toBe(0);
+  });
+});
+
+describe("groupShiftOwners", () => {
+  it("keeps each side's grid apart, keyed weekday|half", () => {
+    const owners = groupShiftOwners([
+      { side: "boh", weekday: 1, half: "am", user_id: "ana" },
+      { side: "foh", weekday: 1, half: "am", user_id: "ben" },
+      { side: "foh", weekday: 6, half: "pm", user_id: "cy" },
+    ]);
+    expect(owners.boh.get("1|am")).toBe("ana");
+    expect(owners.foh.get("1|am")).toBe("ben");
+    expect(owners.foh.get("6|pm")).toBe("cy");
+    expect(owners.boh.has("6|pm")).toBe(false);
+  });
+
+  it("gives an empty grid (nobody set) when there are no rows", () => {
+    const owners = groupShiftOwners([]);
+    expect(owners.boh.size).toBe(0);
+    expect(owners.foh.size).toBe(0);
   });
 });

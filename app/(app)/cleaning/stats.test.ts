@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import {
   leaderStats,
+  mergeShiftOwners,
+  statOwner,
   monthBounds,
   monthLabel,
   mostOverdue,
@@ -104,7 +106,7 @@ describe("leaderStats", () => {
     ["ben", "Ben Cole"],
   ]);
 
-  it("credits each clean to that half's Setup leader, sorted by name, not by score", () => {
+  it("credits each clean to that half's owner, sorted by name, not by score", () => {
     const miss = row({ id: "m1", half: "pm", status: "missed", completed_at: null, owner_user_id: "ben" });
     const rows = [
       row({ half: "am" }),
@@ -207,5 +209,83 @@ describe("mostOverdue", () => {
 
   it("caps the list", () => {
     expect(mostOverdue(items, new Map(), TODAY, 1)).toHaveLength(1);
+  });
+});
+
+describe("mergeShiftOwners", () => {
+  // 2026-10-26 is a Monday, 2026-10-31 a Saturday, 2026-11-01 a Sunday.
+  const grid = new Map([
+    ["1|am", "grid-mon-am"],
+    ["6|pm", "grid-sat-pm"],
+  ]);
+
+  it("lets the grid win over a posted Setup for the same shift", () => {
+    const merged = mergeShiftOwners("2026-10-26", "2026-10-26", grid, new Map([["2026-10-26|am", "setup-lead"]]));
+    expect(merged.get("2026-10-26|am")).toBe("grid-mon-am");
+  });
+
+  it("falls back to the posted Setup's leader when the slot is empty", () => {
+    const merged = mergeShiftOwners("2026-10-26", "2026-10-26", grid, new Map([["2026-10-26|pm", "setup-lead"]]));
+    expect(merged.get("2026-10-26|pm")).toBe("setup-lead");
+  });
+
+  it("falls back to no owner when the slot is empty and no Setup was posted", () => {
+    const merged = mergeShiftOwners("2026-10-26", "2026-10-26", grid, new Map());
+    expect(merged.has("2026-10-26|pm")).toBe(false);
+    const stat = row({ date: "2026-10-26", half: "pm" });
+    expect(statOwner(stat, merged)).toBeNull();
+  });
+
+  it("keeps a Setup posted with no leader as no owner, but the grid still beats it", () => {
+    const setups = new Map<string, string | null>([
+      ["2026-10-26|am", null],
+      ["2026-10-26|pm", null],
+    ]);
+    const merged = mergeShiftOwners("2026-10-26", "2026-10-26", grid, setups);
+    expect(merged.get("2026-10-26|am")).toBe("grid-mon-am");
+    expect(merged.get("2026-10-26|pm")).toBeNull();
+  });
+
+  it("gives front and back of house different owners on the same date and half", () => {
+    const boh = new Map([["1|am", "boh-lead"]]);
+    const foh = new Map([["1|am", "foh-lead"]]);
+    const stat = row({ date: "2026-10-26", half: "am" });
+    expect(statOwner(stat, mergeShiftOwners("2026-10-26", "2026-10-26", boh, new Map()))).toBe("boh-lead");
+    expect(statOwner(stat, mergeShiftOwners("2026-10-26", "2026-10-26", foh, new Map()))).toBe("foh-lead");
+  });
+
+  it("never produces a Sunday, even if a Setup was posted that day", () => {
+    const merged = mergeShiftOwners(
+      "2026-10-31",
+      "2026-11-02",
+      new Map([["1|am", "mon"]]),
+      new Map([["2026-11-01|am", "sunday-setup"]]),
+    );
+    expect([...merged.keys()].some((key) => key.startsWith("2026-11-01"))).toBe(false);
+    // The Saturday before and the Monday after both resolve normally.
+    expect(merged.get("2026-11-02|am")).toBe("mon");
+  });
+
+  it("uses the date's own weekday: Saturday PM reads slot 6, not 7 or 0", () => {
+    const merged = mergeShiftOwners("2026-10-31", "2026-10-31", grid, new Map());
+    expect(merged.get("2026-10-31|pm")).toBe("grid-sat-pm");
+    expect(merged.has("2026-10-31|am")).toBe(false);
+  });
+
+  it("credits done cleans from the merged map while a miss keeps the owner the close stamped", () => {
+    const merged = mergeShiftOwners("2026-10-26", "2026-10-26", grid, new Map());
+    const names = new Map([
+      ["grid-mon-am", "Gina"],
+      ["stamped", "Sam"],
+    ]);
+    const rows = [
+      row({ date: "2026-10-26", half: "am" }),
+      row({ date: "2026-10-26", half: "am", status: "missed", completed_at: null, owner_user_id: "stamped" }),
+    ];
+    const { leaders } = leaderStats(rows, merged, names, TZ);
+    expect(leaders.map((l) => [l.name, l.owed, l.missed])).toEqual([
+      ["Gina", 1, 0],
+      ["Sam", 1, 1],
+    ]);
   });
 });

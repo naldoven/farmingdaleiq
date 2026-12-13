@@ -5,16 +5,20 @@ import {
   buildTodayView,
   missingSourceIds,
   progressText,
+  shiftOwnerIds,
+  shiftOwnerLabels,
   visibleAssignments,
   type SourceInfo,
 } from "@/app/(app)/cleaning/today-view";
 import { resolveSide } from "@/app/(app)/cleaning/side-route";
 import { itemSideIndex, rowsForItemSide } from "@/app/(app)/cleaning/sides";
+import { focusDate } from "@/app/(app)/cleaning/today-view";
 import {
   canPlanCleaning,
   canPlanCleaningSide,
   loadItemImageSources,
   loadItems,
+  loadShiftOwners,
   loadStoreClock,
   loadWeek,
   loadWeekAssignments,
@@ -99,13 +103,14 @@ export default async function CleaningTodayPage({ params }: { params: Promise<{ 
 
   const { today } = await loadStoreClock(supabase);
   const weekStart = boardWeekStart(today);
-  const [week, weekAssignments, openRows, zones, items] = await Promise.all([
+  const [week, weekAssignments, openRows, zones, items, shiftOwners] = await Promise.all([
     loadWeek(supabase, weekStart),
     loadWeekAssignments(supabase, weekStart),
     loadStillOpen(supabase, today),
     loadZones(supabase),
     // Retired items too: a clean already on the board keeps its name.
     loadItems(supabase, ["draft", "active", "retired"]),
+    loadShiftOwners(supabase),
   ]);
 
   // This side only, decided by each clean's item and that item's area. A
@@ -121,9 +126,13 @@ export default async function CleaningTodayPage({ params }: { params: Promise<{ 
   // Pictures for every clean on screen. Fallback lookups only run for items
   // with no reference photo (loadItemImageSources), so the query stays small.
   const imageItemIds = [...new Set([...shown, ...stillOpen].map((row) => row.item_id))];
+  // One names query for the people who completed cleans and the two shift
+  // owners, so the owner labels add no per-card work.
+  const ownerGrid = shiftOwners[side];
+  const focus = focusDate(today);
   const [earlier, people, imageSources] = await Promise.all([
     loadSourceRows(supabase, missingSourceIds([...shown, ...stillOpen], assignments)),
-    loadNames(supabase, completerIds),
+    loadNames(supabase, [...new Set([...completerIds, ...shiftOwnerIds(ownerGrid, focus)])]),
     loadItemImageSources(supabase, imageItemIds),
   ]);
   // ONE batched signing call for the whole page: after-photos and item
@@ -151,6 +160,7 @@ export default async function CleaningTodayPage({ params }: { params: Promise<{ 
   // yet, so a week row alone does not mean the board exists.
   const built = Boolean(week?.built_at);
   const interactive = !view.closed;
+  const owners = shiftOwnerLabels(ownerGrid, view.focusDate, people);
   const hasRows = view.am.length + view.pm.length + view.laterCount + view.stillOpen.length > 0;
   const progress = progressText([...view.am, ...view.pm]);
   const summary = view.closed ? "Closed today" : progress || (built ? "Nothing planned today" : "");
@@ -189,8 +199,8 @@ export default async function CleaningTodayPage({ params }: { params: Promise<{ 
 
       {built || hasRows ? (
         <>
-          <TodaySection title="AM" cards={view.am} interactive={interactive} />
-          <TodaySection title="PM" cards={view.pm} interactive={interactive} />
+          <TodaySection title="AM" cards={view.am} interactive={interactive} owner={owners.am} />
+          <TodaySection title="PM" cards={view.pm} interactive={interactive} owner={owners.pm} />
           <TodayLater groups={view.later} count={view.laterCount} />
         </>
       ) : null}

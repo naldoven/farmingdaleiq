@@ -14,6 +14,7 @@ import { cleaningPaths, type Side } from "@/app/(app)/cleaning/sides";
 import { isCoordinatorEligible } from "@/app/(app)/cleaning/settings-view";
 import {
   coordinatorSchema,
+  shiftOwnerSchema,
   slotCapsSchema,
   zoneActiveSchema,
 } from "@/app/(app)/cleaning/validation";
@@ -118,9 +119,14 @@ export async function setZoneActive(input: { id: string; active: boolean }): Pro
 /**
  * The tag grants planning rights, so it goes only to an active leader or
  * trainer. The picker already filters this way; repeating the rule here keeps
- * a hand-built request from tagging a team member.
+ * a hand-built request from tagging a team member. The shift-owner grid uses
+ * the same rule, since the owner takes the blame for a missed clean.
  */
-async function assertEligible(supabase: Awaited<ReturnType<typeof createClient>>, userId: string): Promise<string | null> {
+async function assertEligible(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  userId: string,
+  what = "cleaning coordinators",
+): Promise<string | null> {
   const { data: person, error } = await supabase
     .from("profiles")
     .select("active, role_id")
@@ -142,7 +148,7 @@ async function assertEligible(supabase: Awaited<ReturnType<typeof createClient>>
 
   return isCoordinatorEligible(person.active, rank)
     ? null
-    : "Only active leaders and trainers can be cleaning coordinators.";
+    : `Only active leaders and trainers can be ${what}.`;
 }
 
 /**
@@ -182,6 +188,56 @@ export async function removeCoordinator(input: { userId: string; side: Side }): 
     if (error) return { ok: false, error: error.message };
 
     revalidateSettings();
+    return { ok: true, data: undefined };
+  } catch (error) {
+    return { ok: false, error: toActionError(error) };
+  }
+}
+
+/**
+ * Sets, changes or clears one slot of a side's shift-owner grid (docs/CLEANING-PLAN.md
+ * "Miss owner"). The nightly close stamps a missed clean on this person.
+ *
+ * Needs the role-level cleaning.plan key, NOT the coordinator-aware planner
+ * check: a coordinator is a shift leader whose own misses count, so she must
+ * not be able to move her slot to someone else before the close. RLS on
+ * cleaning_shift_owners enforces the same rule independently.
+ *
+ * Idempotent: setting the same person again is an upsert, and clearing a slot
+ * that is already empty deletes nothing and still succeeds. `set_by` is never
+ * sent; the database fills it from the session.
+ */
+export async function setShiftOwner(input: {
+  side: Side;
+  weekday: number;
+  half: "am" | "pm";
+  userId: string | null;
+}): Promise<ActionResult> {
+  try {
+    await requirePermission("cleaning.plan");
+    const { side, weekday, half, userId } = shiftOwnerSchema.parse(input);
+    const supabase = await createClient();
+
+    if (userId === null) {
+      const { error } = await supabase
+        .from("cleaning_shift_owners")
+        .delete()
+        .eq("side", side)
+        .eq("weekday", weekday)
+        .eq("half", half);
+      if (error) return { ok: false, error: error.message };
+    } else {
+      const problem = await assertEligible(supabase, userId, "shift owners");
+      if (problem) return { ok: false, error: problem };
+
+      const { error } = await supabase
+        .from("cleaning_shift_owners")
+        .upsert({ side, weekday, half, user_id: userId }, { onConflict: "side,weekday,half" });
+      if (error) return { ok: false, error: error.message };
+    }
+
+    // Today shows the owner's name and Stats credits by it, so both refresh.
+    for (const path of cleaningPaths("settings", "stats", "")) revalidatePath(path);
     return { ok: true, data: undefined };
   } catch (error) {
     return { ok: false, error: toActionError(error) };

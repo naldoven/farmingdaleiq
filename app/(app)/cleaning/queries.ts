@@ -306,6 +306,25 @@ export async function loadSlotCaps(supabase: Client): Promise<Record<Side, SlotC
   return groupSlotCaps(data ?? []);
 }
 
+/** One side's shift owners, keyed "weekday|half" to the owner's profile id. A missing key means nobody set. */
+export type ShiftOwners = Map<string, string>;
+
+/** Splits grid rows into one map per side; a side with no rows gets an empty map. */
+export function groupShiftOwners(
+  rows: { side: string; weekday: number; half: string; user_id: string }[],
+): Record<Side, ShiftOwners> {
+  const owners: Record<Side, ShiftOwners> = { boh: new Map(), foh: new Map() };
+  for (const row of rows) owners[sideOf(row.side)].set(`${row.weekday}|${row.half}`, row.user_id);
+  return owners;
+}
+
+/** The owner grid for both sides: at most 6 days x 2 halves x 2 sides = 24 rows. */
+export async function loadShiftOwners(supabase: Client): Promise<Record<Side, ShiftOwners>> {
+  const { data, error } = await supabase.from("cleaning_shift_owners").select("side, weekday, half, user_id");
+  if (error) throw new Error(`Could not load shift owners: ${error.message}`);
+  return groupShiftOwners(data ?? []);
+}
+
 /** Store-local date of each item's last counted clean. */
 export async function loadLastDone(supabase: Client, timeZone: string): Promise<Map<string, string>> {
   const { data, error } = await supabase.from("cleaning_item_last_done").select("*");
@@ -375,9 +394,9 @@ export async function loadAssignmentsBetween(supabase: Client, from: string, to:
 }
 
 /**
- * Who led each half-day: the leader on that date's posted Morning (AM) or
- * Closing (PM) Setup, the same rule close_cleaning_days uses for misses.
- * Keyed "date|half". When a day part was posted twice, the latest post wins,
+ * The posted Setup's shift leader per half-day: the fallback behind the shift-owner
+ * grid (mergeShiftOwners in stats.ts), and what close_cleaning_days uses when a
+ * grid slot is empty. Keyed "date|half". When a day part was posted twice, the latest post wins,
  * even when it has no leader set (null), again like the close.
  */
 export async function loadSetupOwners(

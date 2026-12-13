@@ -35,11 +35,11 @@ cleans as FOH items from the walkthrough are approved.
 | Weekly plan | App auto-places next week Thursday night. Mariana moves, skips, or pulls extra items in through Saturday. The week goes live Monday automatically, edited or not. |
 | Load cap | Max variable cleans per half-day, set per day (Mon AM through Sat PM). Default 2. A slot can be 0. |
 | Skip | Planner-only deferral before the day, reason required. Not a miss, tracked as "skipped". The item stays overdue so it is placed first next week. |
-| Who does it | The shift leader. AM cleans belong to the leader on that day's Morning Setup, PM cleans to the Closing Setup leader. For v1 the leader cleans and marks done personally. Any leader (Team Leader and up, plus FOH and BOH Trainers) can complete a clean. |
+| Who does it | The shift leader. Each side has an owner for every weekday and half-day, set in Cleaning settings (see "Miss owner"). For v1 the leader cleans and marks done personally. Any leader (Team Leader and up, plus FOH and BOH Trainers) can complete a clean. |
 | Who plans | The cleaning coordinator(s), named by a tag in Cleaning settings. The tag adds planning rights on top of the person's normal role, so Mariana keeps her leader role. Location Manager and Director can also plan as backup. |
 | Proof | One after-photo per clean, with automatic time and name. Items flagged "if needed" can be marked "checked, not needed", also with a photo. |
 | Checking | The photo is the proof. A leader with plan rights can reject it with a note; the clean reopens on the next shift's list tagged "redo" and the first completion does not count as on time. |
-| Missed | Not done by end of day: moves to the next open day, same half, tagged "carried over from Wed". Counts as a miss against that day's owner. Saturday carries to Monday. |
+| Missed | Not done by end of day: moves to the next open day, same half, tagged "carried over from Wed". Counts as a miss against the owner of that side's shift. Saturday carries to Monday. |
 | Item details | Name, zone, reference photo (what clean looks like), "if needed" flag. No how-to text or time estimates in v1. |
 | Adding items | In-app capture: a leader snaps a photo, picks zone and cadence, and it lands as a draft until a planner approves it. |
 | Print | One tap prints the week in the current paper layout: Mon to Sat columns, AM and PM halves, item text in zone colors, checkbox and initials line. Variables listed after the constants in each half. BOH and FOH print separately. |
@@ -105,9 +105,9 @@ Permission keys: `cleaning.plan` (board, master list, approve drafts, caps, reje
 granted to Location Manager and Director, everyone else gets it through the
 coordinator tag), `cleaning.complete` (mark done, capture drafts, ATD log) and
 `cleaning.view_reports` (metrics), both granted to Team Leader and up plus FOH and BOH
-Trainer. RLS enforces the same rules; owner attribution reads
-`setups.shift_leader_id` for the Morning and Closing day-parts. If no Setup was posted,
-the miss is recorded as "no owner" and called out in the summary.
+Trainer. RLS enforces the same rules; owner attribution reads the shift-owner grid
+(`cleaning_shift_owners`), then `setups.shift_leader_id` for the Morning and Closing
+day-parts. With neither, the miss is recorded as "no owner" and called out in the summary.
 
 ## Screens (new "Cleaning" nav group in `lib/nav/page-map.ts`)
 
@@ -219,8 +219,8 @@ walkthrough day on; variables join as drafts are approved.
   back counts as owed and not on time ("the first completion does not count as on
   time"), and its redo is scored on its own shift; the Today screen and the morning
   summary leave it out instead, since they count work still to do. Done cleans are
-  credited to the posted Morning or Closing Setup leader; a miss belongs only to whoever
-  the close stamped, "no owner" included. Leaders are listed by name, not ranked. Home
+  credited to that side's shift owner, else the posted Setup leader; a miss belongs only to
+  whoever the close stamped, "no owner" included. Leaders are listed by name, not ranked. Home
   shows every team member the store's on-time %.
 - **Who can raise cleaning events**: only the hourly job may queue the summaries, the
   week post and the coordinator notices; a found-and-fixed post must name a find the
@@ -277,12 +277,27 @@ their side. Migration `20261202000000_cleaning_sides.sql`.
 | Alerts | The morning summary, the misses notice, the Saturday reminder and the Monday "week is live" post go out once per side. In-app notices go to that side's coordinators; with none tagged for a side, Location Manager and Director get them. Discord posts say which side in the title and use the same #cleaning routes. A side with nothing owed that day, no cleans on the week, or no items to plan posts nothing. Each side has its own once-a-day guard, so one side failing never blocks the other. |
 | Print | Prints the side in the path. The old Back/Front toggle on the print screen is gone; to print the other side, switch sides on the board first. |
 
-### Open: miss owner
+### Miss owner (2026-12-02)
 
-A missed clean is still stamped with the posted Morning or Closing Setup's shift leader,
-the same for both sides. In practice that is nobody: the store has not posted a Setup,
-so every miss so far reads "no owner". How each side's misses get an owner (a per-side
-owner grid in Cleaning settings, or leader fields on the Setup) waits on Naldo.
+A missed clean was owned by the shift leader on the posted Morning or Closing Setup. The
+store never posts a Setup, so all 479 misses to that date read "no owner". Naldo's
+decision: each side gets an owner grid in Cleaning settings (migration
+`20261202010000_cleaning_shift_owners.sql`).
+
+- For each weekday (Mon to Sat) and half (AM, PM), one named leader owns that side's
+  cleans. Front and back of house are separate grids.
+- Only the role-level `cleaning.plan` key (Location Manager, Director) can set it, not a
+  coordinator: a coordinator is a shift leader whose own misses count. Any leader or
+  planner who opens settings sees the grid, read only.
+- Eligible: active people at Team Leader rank or better, plus both trainer roles (the
+  coordinator rule).
+- The nightly close stamps a miss on that side, weekday and half's owner. An empty slot
+  falls back to the posted Setup's shift leader, then to "no owner". Nothing is stamped
+  retroactively.
+- Stats credit done cleans the same way (grid, else Setup, else none); a miss keeps only
+  the owner the close stamped. The grid applies to the whole month on screen, so changing
+  an owner re-credits that month's done cleans.
+- Today shows "Owner: Name" beside AM and PM. Discord posts still never name people.
 
 ## Build phases
 

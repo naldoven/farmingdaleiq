@@ -149,6 +149,16 @@ describe("TodaySection", () => {
     expect(within(section).getAllByRole("listitem")).toHaveLength(2);
   });
 
+  it("shows the shift owner beside the title, and nothing when none is set", () => {
+    const { rerender } = render(<TodaySection title="AM" interactive cards={[]} owner="Owner: Maria" />);
+    expect(within(screen.getByRole("region", { name: "AM" })).getByText("Owner: Maria")).toBeInTheDocument();
+
+    rerender(<TodaySection title="AM" interactive cards={[]} owner={null} />);
+    expect(screen.queryByText(/Owner:/)).toBeNull();
+    rerender(<TodaySection title="AM" interactive cards={[]} />);
+    expect(screen.queryByText(/Owner:/)).toBeNull();
+  });
+
   it("says plainly when nothing is planned", () => {
     render(<TodaySection title="PM" interactive cards={[]} />);
     expect(screen.getByText("Nothing planned.")).toBeInTheDocument();
