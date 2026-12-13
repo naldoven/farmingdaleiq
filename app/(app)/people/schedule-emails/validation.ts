@@ -19,7 +19,13 @@ export const SCHEDULE_NOTE_MAX = 600;
 /** A body's cap is the note's cap plus room for the schedule itself. */
 const BODY_MAX = 4000;
 
-const emailField = z.string().trim().toLowerCase().email("One of the email addresses is not valid.").max(254);
+/**
+ * The one definition of a sendable address. Saving the email list, matching a
+ * schedule and sending all use it, so an address that saves can always send.
+ * (They once differed, and a single trailing dot on the list would have stopped
+ * a whole send at that person's chunk.)
+ */
+export const emailField = z.string().trim().toLowerCase().email("One of the email addresses is not valid.").max(254);
 
 export const scheduleMessageSchema = z.object({
   name: z.string().trim().min(1, "Every message needs a name.").max(120),

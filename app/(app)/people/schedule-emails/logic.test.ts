@@ -53,6 +53,40 @@ describe("parseContactList", () => {
   });
 });
 
+describe("one definition of a sendable address", () => {
+  // Each of these passed a looser check the list once used, and each is
+  // refused by the send action. Saving must refuse them too, by line.
+  const refusedBySend = ["pat@gmail.com.", "pat.@gmail.com", "pat..x@gmail.com", "pat@gmail.c", "pat@gmail_com.com"];
+
+  it("refuses at save time anything the send action would refuse", () => {
+    for (const email of refusedBySend) {
+      expect(scheduleMessageSchema.safeParse({ ...one, email }).success, email).toBe(false);
+      expect(parseContactList(`One, Person A\tone@example.test\nTwo, Person\t${email}`), email).toEqual({
+        ok: false,
+        error: "Line 2 is not a name followed by an email address.",
+      });
+    }
+  });
+
+  it("names a person whose saved address is bad instead of letting it stop the send", () => {
+    const result = buildSchedule(JSON.stringify([boardOne, boardTwo]), [
+      contacts[0],
+      { name: "Two, Person (Deuce)", email: "two@example.test." },
+    ]);
+    expect(result).toMatchObject({
+      ok: true,
+      messages: [one],
+      unmatched: ["two,  person (deuce) (address on file is not valid)"],
+    });
+  });
+
+  it("every message buildSchedule returns is one the send action accepts", () => {
+    const result = buildSchedule(JSON.stringify([boardOne, boardTwo]), contacts);
+    if (!result.ok) throw new Error(result.error);
+    expect(sendScheduleChunkSchema.safeParse({ batchKey: "b1n2", messages: result.messages }).success).toBe(true);
+  });
+});
+
 describe("buildSchedule", () => {
   it("matches the board's people to saved addresses by name, ignoring case, spacing and extra fields", () => {
     expect(buildSchedule(JSON.stringify([boardOne, boardTwo]), contacts)).toEqual({

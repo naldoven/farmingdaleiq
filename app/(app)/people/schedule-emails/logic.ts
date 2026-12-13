@@ -3,6 +3,7 @@ import {
   SCHEDULE_MAX_TEST_ADDRESSES,
   SCHEDULE_NOTE_MAX,
   boardExportSchema,
+  emailField,
   type ScheduleMessage,
 } from "@/app/(app)/people/schedule-emails/validation";
 
@@ -29,7 +30,10 @@ export interface ScheduleContact {
   email: string;
 }
 
-const EMAIL_PATTERN = /^[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+$/;
+/** Whether an address is one the send action will accept (see emailField). */
+function isSendable(email: string): boolean {
+  return emailField.safeParse(email).success;
+}
 
 /** How names are compared: case and spacing never decide a match. */
 export function contactKey(name: string): string {
@@ -56,7 +60,7 @@ export function parseContactList(text: string): ParsedContactList {
     const match = /^(.*\S)\s+(\S+)$/.exec(line);
     const email = match?.[2].toLowerCase() ?? "";
     const name = match?.[1].trim() ?? "";
-    if (!match || !EMAIL_PATTERN.test(email) || name.length > 120) {
+    if (!match || !isSendable(email) || name.length > 120) {
       return { ok: false, error: `Line ${i + 1} is not a name followed by an email address.` };
     }
     byKey.set(contactKey(name), { name, email });
@@ -111,8 +115,11 @@ export function buildSchedule(text: string, contacts: readonly ScheduleContact[]
   const duplicates: string[] = [];
   for (const entry of entries) {
     const email = entry.email ?? emailByKey.get(contactKey(entry.key || entry.name));
-    if (!email) {
-      unmatched.push(entry.key || entry.name);
+    // A saved address is checked again here, not trusted: one the send action
+    // would refuse must be called out by name now, because the action rejects
+    // a whole chunk for one bad address and the send would stop there.
+    if (!email || !isSendable(email)) {
+      unmatched.push(email ? `${entry.key || entry.name} (address on file is not valid)` : entry.key || entry.name);
       continue;
     }
     if (seen.has(email)) {
@@ -188,7 +195,7 @@ export function remainingMessages(
 export function parseTestAddresses(text: string): { addresses: string[]; error: string | null } {
   const entries = [...new Set(text.split(/[\s,;]+/).map((e) => e.trim().toLowerCase()).filter(Boolean))];
   if (entries.length === 0) return { addresses: [], error: "Type at least one email address." };
-  const bad = entries.find((entry) => !EMAIL_PATTERN.test(entry));
+  const bad = entries.find((entry) => !isSendable(entry));
   if (bad) return { addresses: [], error: `"${bad}" is not an email address.` };
   if (entries.length > SCHEDULE_MAX_TEST_ADDRESSES) {
     return { addresses: [], error: `Test with ${SCHEDULE_MAX_TEST_ADDRESSES} addresses or fewer.` };
