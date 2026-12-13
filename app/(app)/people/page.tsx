@@ -116,6 +116,14 @@ export default async function PeoplePage({
             Rollout
           </Link>
         )}
+        {canManage && (
+          <Link
+            href="/people/schedule-emails"
+            className="inline-flex items-center gap-1.5 rounded-full border border-line bg-card px-3.5 py-1.5 text-[13px] font-semibold text-ink hover:bg-secondary"
+          >
+            Schedule emails
+          </Link>
+        )}
         {canManageRoles && (
           <Link
             href="/people/roles"
