@@ -17,7 +17,7 @@ export const SCHEDULE_MAX_CONTACTS = 500;
 /** The optional note added to every email. */
 export const SCHEDULE_NOTE_MAX = 600;
 /** A body's cap is the note's cap plus room for the schedule itself. */
-const BODY_MAX = 4000;
+export const BODY_MAX = 4000;
 
 /**
  * The one definition of a sendable address. Saving the email list, matching a

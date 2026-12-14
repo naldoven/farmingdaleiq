@@ -257,6 +257,16 @@ describe("scheduleChanges", () => {
     expect(scheduleChanges(before, before.replace("See you there!", "Thanks!"))).toEqual([]);
   });
 
+  it("reads a split shift printed on two lines as one day", () => {
+    expect(scheduleChanges("Hi,\n\nMon: 7-11\nMon: 4-8", "Hi,\n\nMon: 7-11\nMon: 5-8")).toEqual([
+      "Mon: was 7-11, 4-8, now 7-11, 5-8",
+    ]);
+  });
+
+  it("does not take a total or a sign-off for a day", () => {
+    expect(scheduleChanges("Hi,\n\nMon: 9-5\n\nTotal: 8 hours.", "Hi,\n\nMon: 9-5\n\nTotal: 9 hours.")).toEqual([]);
+  });
+
   it("ignores a day that only one of the two emails has", () => {
     expect(scheduleChanges("Hi,\n\nMon: 9-5", "Hi,\n\nMon: 9-5\nTue: 9-5")).toEqual([]);
   });
@@ -270,6 +280,14 @@ describe("applyChanges", () => {
     expect(applyNote(withChanges, "Updated.").body).toBe(
       "Hi One,\n\nUpdated.\n\nWhat changed:\nMon: was 9-5, now 10-5\n\nMon: 10-5",
     );
+  });
+
+  it("skips the list when it would push the email past what the send action accepts with a full note", () => {
+    const filler = "x".repeat(3350);
+    const long = { ...one, body: `Hi One,\n\nMon: 10-5\n\n${filler}` };
+    const result = applyChanges(long, `Hi One,\n\nMon: 9-5\n\n${filler}`);
+    expect(result).toBe(long);
+    expect(scheduleMessageSchema.safeParse(applyNote(result, "n".repeat(SCHEDULE_NOTE_MAX))).success).toBe(true);
   });
 
   it("leaves a first-time email, and one with no day changed, exactly as it was", () => {

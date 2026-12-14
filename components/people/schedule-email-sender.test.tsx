@@ -158,5 +158,59 @@ describe("ScheduleEmailSender", () => {
     fireEvent.change(screen.getByLabelText(/paste here/i), { target: { value: board.replace("Tue: 9-5", "Tue: Off") } });
     fireEvent.click(screen.getByRole("button", { name: "Load schedule" }));
     expect(screen.getByText(/1 is an update and will list what changed/)).toBeInTheDocument();
+    // Person One was learned and is unchanged, so only Person Two is offered.
+    expect(screen.getByRole("button", { name: "Send to 1 person" })).toBeInTheDocument();
+  });
+
+  it("does not record a schedule as sent when the send did not confirm", async () => {
+    mockSend.mockResolvedValueOnce({
+      ok: true,
+      data: {
+        results: [
+          { email: "one@example.test", outcome: "sent" },
+          { email: "two@example.test", outcome: "failed", error: "refused" },
+        ],
+      },
+    });
+    render(<ScheduleEmailSender contacts={contacts} defaultTestEmail="lead@example.test" />);
+    loadBoard();
+    await confirmSend(2);
+    await screen.findByText("Did not confirm (1)");
+
+    const stored = new Map<string, string>(JSON.parse(window.localStorage.getItem("fiq.schedule-emails.last") ?? "[]"));
+    expect([...stored.keys()]).toEqual(["one@example.test\nYour schedule"]);
+  });
+
+  it("keys each send on the text going out, so a changed-back schedule is not mistaken for the first send", async () => {
+    const { unmount } = render(<ScheduleEmailSender contacts={contacts} defaultTestEmail="lead@example.test" />);
+    loadBoard();
+    await confirmSend(2);
+    await screen.findByText("All 2 sent.");
+    unmount();
+
+    const edited = render(<ScheduleEmailSender contacts={contacts} defaultTestEmail="lead@example.test" />);
+    fireEvent.change(screen.getByLabelText(/paste here/i), { target: { value: board.replace("Mon: 9-5", "Mon: 10-5") } });
+    fireEvent.click(screen.getByRole("button", { name: "Load schedule" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send to 1 person" }));
+    const yes = screen.getByRole("button", { name: "Yes, send 1 now" });
+    await waitFor(() => expect(yes).toBeEnabled(), { timeout: 2000 });
+    fireEvent.click(yes);
+    await screen.findByText("All 2 sent.");
+    edited.unmount();
+
+    // Back to the original board: Person One is owed the original again.
+    render(<ScheduleEmailSender contacts={contacts} defaultTestEmail="lead@example.test" />);
+    loadBoard();
+    fireEvent.click(screen.getByRole("button", { name: "Send to 1 person" }));
+    const again = screen.getByRole("button", { name: "Yes, send 1 now" });
+    await waitFor(() => expect(again).toBeEnabled(), { timeout: 2000 });
+    fireEvent.click(again);
+    await screen.findByText("All 2 sent.");
+
+    expect(mockSend).toHaveBeenCalledTimes(3);
+    expect(mockSend.mock.calls[2][0].messages[0].body).toBe(
+      "Hi Person,\n\nWhat changed:\nMon: was 10-5, now 9-5\n\nMon: 9-5",
+    );
+    expect(mockSend.mock.calls[2][0].batchKey).not.toBe(mockSend.mock.calls[0][0].batchKey);
   });
 });

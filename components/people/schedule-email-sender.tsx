@@ -40,7 +40,11 @@ import { SCHEDULE_CHUNK_SIZE, SCHEDULE_NOTE_MAX } from "@/app/(app)/people/sched
  * (LAST_KEY). When a changed schedule is loaded, that is what lets the email
  * say which days moved. A phone that sent before this existed has ids only, so
  * load() fills the text in for any message whose id it already holds: that id
- * is a hash of this exact text, so it is known to be what went out.
+ * is a hash of this exact text, so it is known to be what went out. Known
+ * sent is not the same as newest: a phone that sent two versions before this
+ * existed and then loads the older one first will file the older text, and
+ * offer that person the newer one once more. Ids are hashes, so there is no
+ * telling the two apart; it can only happen on the first load after the update.
  *
  * Storage is only read inside event handlers, never during render, so the
  * first client render always matches the server.
@@ -228,7 +232,11 @@ export function ScheduleEmailSender({
   async function sendAll() {
     if (left.length === 0) return;
     const todo = left;
-    const key = batchKey(messages);
+    // Keyed on the text actually going out, change list and note included. A
+    // schedule changed and changed back matches an earlier board exactly, and a
+    // key from the plain board would let a mail service that dedupes by key
+    // treat this different email as a repeat of that one.
+    const key = batchKey(todo.map(outgoing));
     setBusy("send");
     setArmed(false);
     setError(null);
