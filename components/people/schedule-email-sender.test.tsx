@@ -111,4 +111,52 @@ describe("ScheduleEmailSender", () => {
     expect(screen.getByText("Did not confirm (2)")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Send to 2 people" })).toBeInTheDocument();
   });
+
+  it("tells a person what changed when their schedule is sent a second time", async () => {
+    const { unmount } = render(<ScheduleEmailSender contacts={contacts} defaultTestEmail="lead@example.test" />);
+    loadBoard();
+    await confirmSend(2);
+    await screen.findByText("All 2 sent.");
+    unmount();
+
+    // The board is edited: Person One moves to 10-5, Person Two is untouched.
+    render(<ScheduleEmailSender contacts={contacts} defaultTestEmail="lead@example.test" />);
+    fireEvent.change(screen.getByLabelText(/paste here/i), { target: { value: board.replace("Mon: 9-5", "Mon: 10-5") } });
+    fireEvent.click(screen.getByRole("button", { name: "Load schedule" }));
+    expect(screen.getByText(/1 is an update and will list what changed/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Send to 1 person" }));
+    const yes = screen.getByRole("button", { name: "Yes, send 1 now" });
+    await waitFor(() => expect(yes).toBeEnabled(), { timeout: 2000 });
+    fireEvent.click(yes);
+    await screen.findByText("All 2 sent.");
+
+    expect(mockSend).toHaveBeenCalledTimes(2);
+    expect(mockSend.mock.calls[1][0].messages).toEqual([
+      expect.objectContaining({
+        email: "one@example.test",
+        body: "Hi Person,\n\nWhat changed:\nMon: was 9-5, now 10-5\n\nMon: 10-5",
+      }),
+    ]);
+  });
+
+  it("learns what was sent before this version from a schedule it already knows went out", async () => {
+    // A phone that sent under the old version remembers ids only, no text.
+    const { unmount } = render(<ScheduleEmailSender contacts={contacts} defaultTestEmail="lead@example.test" />);
+    loadBoard();
+    await confirmSend(2);
+    await screen.findByText("All 2 sent.");
+    unmount();
+    window.localStorage.removeItem("fiq.schedule-emails.last");
+
+    // Loading the schedule that went out is enough to record its text.
+    const again = render(<ScheduleEmailSender contacts={contacts} defaultTestEmail="lead@example.test" />);
+    loadBoard();
+    again.unmount();
+
+    render(<ScheduleEmailSender contacts={contacts} defaultTestEmail="lead@example.test" />);
+    fireEvent.change(screen.getByLabelText(/paste here/i), { target: { value: board.replace("Tue: 9-5", "Tue: Off") } });
+    fireEvent.click(screen.getByRole("button", { name: "Load schedule" }));
+    expect(screen.getByText(/1 is an update and will list what changed/)).toBeInTheDocument();
+  });
 });
