@@ -1,4 +1,5 @@
 import {
+  BODY_MAX,
   SCHEDULE_MAX_CONTACTS,
   SCHEDULE_MAX_TEST_ADDRESSES,
   SCHEDULE_NOTE_MAX,
@@ -151,6 +152,68 @@ export function applyNote(message: ScheduleMessage, note: string): ScheduleMessa
   return { ...message, body };
 }
 
+/** A day line in a schedule email: "Mon 12/14: 9:00 AM - 5:00 PM" (the date is optional). */
+const DAY_LINE = /^([A-Z][a-z]{2}(?: \d{1,2}\/\d{1,2})?): (.+)$/;
+
+function dayLines(body: string): Map<string, string> {
+  const days = new Map<string, string>();
+  for (const line of body.split(/\r?\n/)) {
+    const match = DAY_LINE.exec(line.trim());
+    if (!match) continue;
+    // A split shift printed as two lines for one day reads as one value.
+    const earlier = days.get(match[1]);
+    days.set(match[1], earlier === undefined ? match[2].trim() : `${earlier}, ${match[2].trim()}`);
+  }
+  return days;
+}
+
+/**
+ * The days that differ between the email a person already got and the one
+ * about to go, as "Mon 12/14: was X, now Y". Only days both emails list are
+ * compared, so a different week or a reworded email never reads as a change.
+ * The board prints every day of the week, "Off" included, so a shift added or
+ * removed still shows as a changed day.
+ */
+export function scheduleChanges(previousBody: string, body: string): string[] {
+  const before = dayLines(previousBody);
+  const changes: string[] = [];
+  for (const [day, now] of dayLines(body)) {
+    const was = before.get(day);
+    if (was !== undefined && was !== now) changes.push(`${day}: was ${was}, now ${now}`);
+  }
+  return changes;
+}
+
+/**
+ * For someone being sent their week a second time: adds a "What changed" list
+ * right after the greeting, so they do not have to compare two emails. Run
+ * this before applyNote (the note then lands above the list) and after
+ * messageId, which must stay the id of the plain schedule. Returns the same
+ * message when there is nothing to list, or when the list would not fit: the
+ * send action refuses a whole chunk for one body over BODY_MAX, so a long
+ * email goes without its list sooner than stop the send. Room for a full note
+ * is kept back, as the board's own body limit does.
+ */
+export function applyChanges(message: ScheduleMessage, previousBody: string | undefined): ScheduleMessage {
+  if (previousBody === undefined) return message;
+  const changes = scheduleChanges(previousBody, message.body);
+  if (changes.length === 0) return message;
+  const block = `What changed:\n${changes.join("\n")}`;
+  const split = message.body.indexOf("\n\n");
+  if (message.body.length + block.length + 2 > BODY_MAX - SCHEDULE_NOTE_MAX - 4) return message;
+  const body =
+    split === -1 ? `${block}\n\n${message.body}` : `${message.body.slice(0, split)}\n\n${block}${message.body.slice(split)}`;
+  return { ...message, body };
+}
+
+/**
+ * Where the phone files the last schedule it sent a person: one slot per
+ * address per subject. The subject carries the week, so next week starts clean.
+ */
+export function lastSentKey(message: ScheduleMessage): string {
+  return `${message.email}\n${message.subject}`;
+}
+
 function hashText(text: string, seed = 5381): number {
   let hash = seed;
   for (let i = 0; i < text.length; i++) hash = ((hash << 5) + hash + text.charCodeAt(i)) | 0;
@@ -183,12 +246,23 @@ export function chunkMessages<T>(list: readonly T[], size: number): T[][] {
   return chunks;
 }
 
-/** Everyone in the schedule whose email is not yet recorded as sent (by messageId). */
+/**
+ * Everyone in the schedule who still needs this email. Where the phone holds
+ * the text it last sent a person (lastBodies, by lastSentKey), that decides:
+ * they are owed an email exactly when the text differs. This is what catches a
+ * shift changed and then changed back, whose id is in sentIds from the first
+ * send even though the person's newest email says otherwise. With no text on
+ * file the id set decides, as it did before the text was kept.
+ */
 export function remainingMessages(
   messages: readonly ScheduleMessage[],
   sentIds: ReadonlySet<string>,
+  lastBodies: ReadonlyMap<string, string> = new Map(),
 ): ScheduleMessage[] {
-  return messages.filter((message) => !sentIds.has(messageId(message)));
+  return messages.filter((message) => {
+    const lastBody = lastBodies.get(lastSentKey(message));
+    return lastBody === undefined ? !sentIds.has(messageId(message)) : lastBody !== message.body;
+  });
 }
 
 /** Splits a typed list of test addresses on commas, spaces and new lines. */

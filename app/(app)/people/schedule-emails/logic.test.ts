@@ -4,16 +4,19 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import {
+  applyChanges,
   applyNote,
   batchKey,
   bodyToHtml,
   buildSchedule,
   chunkMessages,
   contactKey,
+  lastSentKey,
   messageId,
   parseContactList,
   parseTestAddresses,
   remainingMessages,
+  scheduleChanges,
   testMessages,
 } from "./logic";
 import { SCHEDULE_NOTE_MAX, scheduleMessageSchema, sendScheduleChunkSchema } from "./validation";
@@ -233,5 +236,86 @@ describe("schedule_contacts migration", () => {
 
   it("matches names the same way the screen does (contactKey is only case and spacing)", () => {
     expect(contactKey("  Two,   Person (Deuce) ")).toBe("two, person (deuce)");
+  });
+});
+
+describe("scheduleChanges", () => {
+  const before = "Hi One,\n\nHere is your schedule for the week:\n\nMon 12/14: 8:00 AM - 3:00 PM\nTue 12/15: Off\nSat 12/19: 11:00 AM - 4:00 PM\n\nTotal: 12 hours.\n\nSee you there!";
+
+  it("lists only the days that differ, old time then new time", () => {
+    const after = before
+      .replace("Mon 12/14: 8:00 AM - 3:00 PM", "Mon 12/14: Off")
+      .replace("Sat 12/19: 11:00 AM - 4:00 PM", "Sat 12/19: 12:00 PM - 4:00 PM")
+      .replace("Total: 12 hours.", "Total: 4 hours.");
+    expect(scheduleChanges(before, after)).toEqual([
+      "Mon 12/14: was 8:00 AM - 3:00 PM, now Off",
+      "Sat 12/19: was 11:00 AM - 4:00 PM, now 12:00 PM - 4:00 PM",
+    ]);
+  });
+
+  it("is empty when the days match, whatever else in the text moved", () => {
+    expect(scheduleChanges(before, before.replace("See you there!", "Thanks!"))).toEqual([]);
+  });
+
+  it("reads a split shift printed on two lines as one day", () => {
+    expect(scheduleChanges("Hi,\n\nMon: 7-11\nMon: 4-8", "Hi,\n\nMon: 7-11\nMon: 5-8")).toEqual([
+      "Mon: was 7-11, 4-8, now 7-11, 5-8",
+    ]);
+  });
+
+  it("does not take a total or a sign-off for a day", () => {
+    expect(scheduleChanges("Hi,\n\nMon: 9-5\n\nTotal: 8 hours.", "Hi,\n\nMon: 9-5\n\nTotal: 9 hours.")).toEqual([]);
+  });
+
+  it("ignores a day that only one of the two emails has", () => {
+    expect(scheduleChanges("Hi,\n\nMon: 9-5", "Hi,\n\nMon: 9-5\nTue: 9-5")).toEqual([]);
+  });
+});
+
+describe("applyChanges", () => {
+  it("puts the list in its own paragraph after the greeting, and the note still goes above it", () => {
+    const changed = { ...one, body: "Hi One,\n\nMon: 10-5" };
+    const withChanges = applyChanges(changed, one.body);
+    expect(withChanges.body).toBe("Hi One,\n\nWhat changed:\nMon: was 9-5, now 10-5\n\nMon: 10-5");
+    expect(applyNote(withChanges, "Updated.").body).toBe(
+      "Hi One,\n\nUpdated.\n\nWhat changed:\nMon: was 9-5, now 10-5\n\nMon: 10-5",
+    );
+  });
+
+  it("skips the list when it would push the email past what the send action accepts with a full note", () => {
+    const filler = "x".repeat(3350);
+    const long = { ...one, body: `Hi One,\n\nMon: 10-5\n\n${filler}` };
+    const result = applyChanges(long, `Hi One,\n\nMon: 9-5\n\n${filler}`);
+    expect(result).toBe(long);
+    expect(scheduleMessageSchema.safeParse(applyNote(result, "n".repeat(SCHEDULE_NOTE_MAX))).success).toBe(true);
+  });
+
+  it("leaves a first-time email, and one with no day changed, exactly as it was", () => {
+    expect(applyChanges(one, undefined)).toBe(one);
+    expect(applyChanges(one, one.body)).toBe(one);
+  });
+});
+
+describe("lastSentKey", () => {
+  it("is per person and per week (the subject carries the week)", () => {
+    expect(lastSentKey(one)).toBe(lastSentKey({ ...one, body: "different" }));
+    expect(lastSentKey(one)).not.toBe(lastSentKey({ ...one, subject: "Your schedule for next week" }));
+    expect(lastSentKey(one)).not.toBe(lastSentKey(two));
+  });
+});
+
+describe("remainingMessages with the last sent text on file", () => {
+  it("re-offers a schedule that was changed and then changed back", () => {
+    const changed = { ...one, body: "Hi One,\n\nMon: 10-5" };
+    // Both versions went out at some point; the newest one in the inbox is `changed`.
+    const sentIds = new Set([messageId(one), messageId(changed)]);
+    expect(remainingMessages([one], sentIds)).toEqual([]);
+    expect(remainingMessages([one], sentIds, new Map([[lastSentKey(one), changed.body]]))).toEqual([one]);
+  });
+
+  it("skips a person whose last sent text is this text, and falls back to ids for anyone with no text", () => {
+    const last = new Map([[lastSentKey(one), one.body]]);
+    expect(remainingMessages([one, two], new Set(), last)).toEqual([two]);
+    expect(remainingMessages([one, two], new Set([messageId(two)]), last)).toEqual([]);
   });
 });

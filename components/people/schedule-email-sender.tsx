@@ -9,10 +9,12 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { saveScheduleContacts, sendScheduleEmails } from "@/app/(app)/people/schedule-emails/actions";
 import {
+  applyChanges,
   applyNote,
   batchKey,
   buildSchedule,
   chunkMessages,
+  lastSentKey,
   messageId,
   parseTestAddresses,
   remainingMessages,
@@ -34,6 +36,16 @@ import { SCHEDULE_CHUNK_SIZE, SCHEDULE_NOTE_MAX } from "@/app/(app)/people/sched
  * where it stopped. A different phone has no such memory, so the screen says
  * to finish on the device that started.
  *
+ * The phone also keeps the text of the last schedule it sent each person
+ * (LAST_KEY). When a changed schedule is loaded, that is what lets the email
+ * say which days moved. A phone that sent before this existed has ids only, so
+ * load() fills the text in for any message whose id it already holds: that id
+ * is a hash of this exact text, so it is known to be what went out. Known
+ * sent is not the same as newest: a phone that sent two versions before this
+ * existed and then loads the older one first will file the older text, and
+ * offer that person the newer one once more. Ids are hashes, so there is no
+ * telling the two apart; it can only happen on the first load after the update.
+ *
  * Storage is only read inside event handlers, never during render, so the
  * first client render always matches the server.
  */
@@ -41,6 +53,9 @@ import { SCHEDULE_CHUNK_SIZE, SCHEDULE_NOTE_MAX } from "@/app/(app)/people/sched
 const STORAGE_KEY = "fiq.schedule-emails.sent";
 /** Enough for several weeks of a 150-person store; older ids fall off the front. */
 const STORAGE_CAP = 2000;
+const LAST_KEY = "fiq.schedule-emails.last";
+/** A few weeks of a 150-person store, about 400 characters each; oldest fall off. */
+const LAST_CAP = 600;
 /** How long the confirm button stays disabled after it appears (see armSend). */
 const CONFIRM_DELAY_MS = 700;
 
@@ -61,6 +76,35 @@ function writeSent(sent: ReadonlySet<string>) {
     // Private mode or full storage: sending still works, only the memory of
     // who was sent is lost if the tab closes.
   }
+}
+
+function readLast(): Map<string, string> {
+  try {
+    const raw = window.localStorage.getItem(LAST_KEY);
+    const list: unknown = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(list)) return new Map();
+    return new Map(
+      list.filter(
+        (e): e is [string, string] => Array.isArray(e) && typeof e[0] === "string" && typeof e[1] === "string",
+      ),
+    );
+  } catch {
+    return new Map();
+  }
+}
+
+function writeLast(last: ReadonlyMap<string, string>) {
+  try {
+    window.localStorage.setItem(LAST_KEY, JSON.stringify([...last].slice(-LAST_CAP)));
+  } catch {
+    // Same as writeSent: without it an update email goes out with no change list.
+  }
+}
+
+/** Files a body as the newest entry, so the cap drops the stalest people first. */
+function remember(last: Map<string, string>, key: string, body: string) {
+  last.delete(key);
+  last.set(key, body);
 }
 
 interface WakeLockLike {
@@ -89,6 +133,9 @@ export function ScheduleEmailSender({
   const [source, setSource] = useState<string | null>(null);
   const [note, setNote] = useState("");
   const [sent, setSent] = useState<Set<string>>(new Set());
+  // The text each person was last sent. Decides who is still owed an email
+  // (see remainingMessages) and what an update's change list compares against.
+  const [last, setLast] = useState<Map<string, string>>(new Map());
   const [problems, setProblems] = useState<ScheduleSendResult[]>([]);
   const [busy, setBusy] = useState<"test" | "send" | null>(null);
   const [armed, setArmed] = useState(false);
@@ -106,8 +153,13 @@ export function ScheduleEmailSender({
   // schedule on the next render with nothing to keep in step.
   const built = source === null ? null : buildSchedule(source, contacts);
   const messages = built?.ok ? built.messages : [];
-  const left = remainingMessages(messages, sent);
-  const sample = messages[0] ? applyNote(messages[0], note) : null;
+  const left = remainingMessages(messages, sent, last);
+  const outgoing = (message: (typeof messages)[number]) =>
+    applyNote(applyChanges(message, last.get(lastSentKey(message))), note);
+  const updates = left.filter((m) => applyChanges(m, last.get(lastSentKey(m))) !== m).length;
+  // Preview someone still to be sent when there is one, so an update shows its change list.
+  const sampleSource = left[0] ?? messages[0];
+  const sample = sampleSource ? outgoing(sampleSource) : null;
   const nameByEmail = new Map(messages.map((m) => [m.email, m.name]));
 
   function load(text: string) {
@@ -115,7 +167,24 @@ export function ScheduleEmailSender({
     setNotice(null);
     setError(null);
     setProblems([]);
-    setSent(readSent());
+    const nowSent = readSent();
+    const nowLast = readLast();
+    const loaded = buildSchedule(text, contacts);
+    if (loaded.ok) {
+      let learned = false;
+      for (const message of loaded.messages) {
+        const key = lastSentKey(message);
+        // Only where nothing is on file: a newer send must not be overwritten
+        // by an older schedule that happens to be loaded again.
+        if (!nowLast.has(key) && nowSent.has(messageId(message))) {
+          remember(nowLast, key, message.body);
+          learned = true;
+        }
+      }
+      if (learned) writeLast(nowLast);
+    }
+    setSent(nowSent);
+    setLast(nowLast);
     setSource(text);
   }
 
@@ -163,7 +232,11 @@ export function ScheduleEmailSender({
   async function sendAll() {
     if (left.length === 0) return;
     const todo = left;
-    const key = batchKey(messages);
+    // Keyed on the text actually going out, change list and note included. A
+    // schedule changed and changed back matches an earlier board exactly, and a
+    // key from the plain board would let a mail service that dedupes by key
+    // treat this different email as a repeat of that one.
+    const key = batchKey(todo.map(outgoing));
     setBusy("send");
     setArmed(false);
     setError(null);
@@ -174,6 +247,7 @@ export function ScheduleEmailSender({
 
     const lock = await holdScreenAwake();
     const nowSent = new Set(sent);
+    const nowLast = new Map(last);
     const nowProblems: ScheduleSendResult[] = [];
     let attempted = 0;
     try {
@@ -182,7 +256,7 @@ export function ScheduleEmailSender({
         try {
           response = await sendScheduleEmails({
             batchKey: key,
-            messages: chunk.map((message) => applyNote(message, note)),
+            messages: chunk.map(outgoing),
           });
         } catch {
           // The call itself died (signal dropped, phone locked, session ended).
@@ -196,15 +270,19 @@ export function ScheduleEmailSender({
           setError(response.error);
           break;
         }
-        const idByEmail = new Map(chunk.map((m) => [m.email, messageId(m)]));
+        const byEmail = new Map(chunk.map((m) => [m.email, m]));
         for (const result of response.data.results) {
-          const id = idByEmail.get(result.email);
-          if (result.outcome === "sent" && id) nowSent.add(id);
-          else nowProblems.push(result);
+          const message = byEmail.get(result.email);
+          if (result.outcome === "sent" && message) {
+            nowSent.add(messageId(message));
+            remember(nowLast, lastSentKey(message), message.body);
+          } else nowProblems.push(result);
         }
         attempted += chunk.length;
         writeSent(nowSent);
+        writeLast(nowLast);
         setSent(new Set(nowSent));
+        setLast(new Map(nowLast));
         setProblems([...nowProblems]);
         setDone(attempted);
       }
@@ -322,6 +400,11 @@ export function ScheduleEmailSender({
               {left.length < messages.length &&
                 `, ${messages.length - left.length} already sent from this phone`}
             </p>
+            {updates > 0 && (
+              <p className="text-[13px] text-muted-ink">
+                {updates} {updates === 1 ? "is an update" : "are updates"} and will list what changed.
+              </p>
+            )}
             {built.unmatched.length > 0 && (
               <p className="rounded-xl bg-danger-soft px-3 py-2 text-[13px] text-ink">
                 No email on the list for {built.unmatched.length}, so they will get nothing:{" "}
